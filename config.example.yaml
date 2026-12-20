@@ -1,0 +1,117 @@
+# hitstar-extended — configuration.
+# Copy to config.yaml and edit. Every value can be overridden by an environment
+# variable HITSTAR_EXTENDED_<NAME IN UPPERCASE>, e.g. HITSTAR_EXTENDED_BASE_URL.
+# Relative paths count from the folder this file is in; ~ means your home folder.
+
+# Folders to scan for music. Songs: MP3, M4A (AAC), FLAC, Ogg Vorbis, Opus.
+# Other audio files are reported as skipped; everything else is ignored.
+# Cards remember each song by its path inside these folders (Artist/Album/song.m4a),
+# so the music can move to another folder or computer: only this setting changes.
+music_folders:
+  - ~/Music
+
+# Root folder of pictures. Inside it, one subfolder per year (e.g. 1985, 2000),
+# which may hold more folders (e.g. 2016/London). No year folders? See below.
+pictures_folder: ~/Pictures
+
+# true: a card gets a picture from the folder of its song's year.
+# false: years don't matter: any picture in pictures_folder, also in folders
+#   inside it, can go on any card. Either way each picture is used about
+#   equally often.
+pictures_by_year: true
+
+# SQLite database file shared by the builder and the player server. Decks,
+# their committed versions, deleted cards and per-deck history live in it.
+db_path: data/cards.db
+
+# Where the player keeps tag-free copies of songs it has played, and smart
+# cropping its models and what it found in each picture (default: a "cache"
+# folder next to db_path). Safe to delete; it fills again on demand.
+# cache_dir: data/cache
+
+# Database backend: "sqlite" (default, nothing to set up) or "mariadb".
+# For MariaDB create an empty database (utf8mb4) and a user first; the tables
+# are created on first use. Set db_socket for a local socket, or db_host/db_port.
+db_backend: sqlite
+# Only used when db_backend is mariadb:
+# db_host: localhost
+# db_port: 3306
+# db_socket: /run/mysqld/mysqld.sock
+# db_user: cards
+# db_password: secret
+# db_name: hitstar_extended
+
+# Public URL printed into QR codes, e.g. https://cards.example.com. Every card's
+# QR code is <base_url>/c/<code>, so this must keep pointing at your running
+# server for printed cards to keep working (see README). Printing refuses
+# localhost and example addresses like this one, which phones can't open.
+base_url: https://cards.example.com
+
+# Card size in centimetres.
+card_w_cm: 8.5
+card_h_cm: 5.5
+
+# Page: A4, Letter, or "grid" (a page sized exactly to the card grid below —
+# useful for card-stock printers that accept custom sizes).
+page: A4
+
+# Grid layout: rows x cols of cards per page, margins and spacing in mm.
+# The grid must fit on the page.
+rows: 3
+cols: 2
+margin_mm: 10
+spacing_mm: 5
+
+# Corner rounding of the printed cards, in mm. 0 gives square corners.
+corner_radius_mm: 3.0
+
+# Duplex: how your printer turns the sheet over, so each back lands behind its
+# front. The backs are never mirror writing; each one is placed where its front
+# ends up after the turn.
+# long-edge: turned over the long edge of the page. On a portrait page the backs
+#   swap left and right; on a landscape page (wider than tall, e.g. a 2-column
+#   grid page) they swap top and bottom.
+# short-edge: turned over the short edge. none: single-sided sheets.
+# Print a test sheet first (print --test-sheet) and check it against a light.
+duplex: long-edge
+
+# QR error correction: M or H. Use H for small printed QR codes.
+qr_error_correction: M
+
+# Output format: pdf, jpg, or both. Prints go to output/<deck>/<folder>/:
+# draft, v1 (or the version's name), batch, reprint or test-sheet, each with
+# cards.pdf (fronts and backs on alternate pages), page-01-front.jpg,
+# page-02-back.jpg ... and manifest.json.
+output_format: both
+
+# Where print runs go: <output_dir>/<deck>/<draft, v1, batch, reprint or
+# test-sheet>. A relative path counts from this file's folder, like the other
+# paths. --out-dir on the command line overrides it for one run.
+output_dir: output
+
+# The deck that commands use when they name none (--deck NAME names one). The
+# first scan makes it. Its name is the game's name on the printed rules, and may
+# have spaces and accents. After 'deck rename', change this setting too.
+deck: default
+
+# Resolution for the JPG pages (dots per inch, >= 72). 300 is print quality.
+jpg_dpi: 300
+
+# How a picture is cut to the shape of its place on the card's back:
+# center: the middle of the picture.
+# smart: keeps the people whole, also those turned away (see README,
+#   Smart cropping). The first time it downloads two people-finding models
+#   (36 MB) into cache_dir; the pictures never leave this computer.
+picture_crop: center
+
+# With pictures_by_year: when a song's year has no pictures, borrow pictures from
+# any year folder (least-used first) instead of printing the back without a picture.
+picture_any_year_fallback: false
+
+# Glob patterns of music files to skip while scanning (matched against filename
+# and path). Repeatable on the command line too: scan --exclude '*Demo*'.
+music_excludes: []
+
+# Glob patterns of pictures to skip (e.g. 'bad*').
+# Command line: scan --exclude-picture 'bad*'.
+picture_excludes: []

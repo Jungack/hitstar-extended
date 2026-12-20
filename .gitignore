@@ -1,0 +1,23 @@
+# Your own deck: settings, database, prints
+config.yaml
+data/
+output/
+*.db
+!test-data/**/Thumbs.db
+
+# Programs, caches and screenshots
+.venv/
+.tools/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+node_modules/
+.proof/
+
+# The local coding agent's files: settings with this computer's paths, its rules,
+# its brief and its plans. They are not part of the project.
+uv.toml
+.npmrc
+AGENTS.md
+REQUEST.md
+.kilo/

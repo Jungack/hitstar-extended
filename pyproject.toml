@@ -1,0 +1,57 @@
+[project]
+name = "hitstar-extended"
+version = "1.0.0"
+description = "A music timeline card game made from your own songs and photos: printed cards with QR codes, and a player website for phones"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+keywords = ["music", "card game", "party game", "qr code", "printing", "photos"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Games/Entertainment",
+    "Topic :: Multimedia :: Sound/Audio",
+    "Topic :: Printing",
+]
+dependencies = [
+    "fastapi",
+    "imageio-ffmpeg>=0.8.2",
+    "mutagen",
+    "opencv-python-headless>=5.1.0.95",
+    "pillow",
+    "pymysql",
+    "pypdfium2",
+    "pyyaml",
+    "qrcode",
+    "reportlab",
+    "uvicorn",
+]
+
+[project.scripts]
+hitstar-extended = "hitstar_extended.builder:main"
+hitstar-extended-server = "hitstar_extended.server:main"
+
+[dependency-groups]
+dev = [
+    "httpx2",
+    "playwright",
+    "pytest",
+    "ruff>=0.17.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

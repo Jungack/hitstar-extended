@@ -1,0 +1,36 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install the project
+        run: uv sync --locked
+
+      - name: Install the card font and Chromium for the player tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core
+          PLAYWRIGHT_BROWSERS_PATH="$PWD/.venv/playwright-browsers" \
+            uv run playwright install --with-deps --only-shell chromium
+
+      - name: Lint
+        run: uv run ruff check
+
+      # The MariaDB tests skip here; they run where scripts/fetch-mariadb.sh was run.
+      - name: Tests
+        run: uv run pytest
