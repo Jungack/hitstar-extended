@@ -3,6 +3,17 @@
 All notable changes are listed here. Version numbers follow
 [Semantic Versioning](https://semver.org).
 
+## 1.1.0 (2026-12-21)
+
+- **Picking songs from a big library**: `scan` and `batch` take `--only PATTERN` (by
+  artist, album or title) and `--since DATE` (by the day of the file).
+- **New setting `pick_songs`**: with `true`, a song gets a card only when you pick it with
+  `--only`, `--since` or `--folder`. A `scan` without a pick finds moved songs again and
+  makes no cards. The default is `false`: every song gets a card, as before.
+- **Patterns** for songs and photos ignore upper and lower case. They match a file's name
+  or its path inside the folder, and its full path only when they start with `/`. Before,
+  `--exclude '*Music*'` also matched everything in a folder called `Music`.
+
 ## 1.0.0 (2026-12-18)
 
 The first public release.

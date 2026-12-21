@@ -26,6 +26,7 @@ def test_defaults_without_file(tmp_path, monkeypatch):
     assert (cfg.card_w_cm, cfg.card_h_cm, cfg.corner_radius_mm) == (8.5, 5.5, 3.0)
     assert cfg.db_backend == "sqlite" and cfg.db_port == 3306
     assert cfg.picture_any_year_fallback is False and cfg.music_excludes == []
+    assert cfg.pick_songs is False
     assert cfg.pictures_by_year is True
     assert cfg.db_path == tmp_path / "cards.db"
     assert cfg.cache_dir == tmp_path / "cache"

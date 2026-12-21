@@ -10,11 +10,12 @@ import io
 import math
 from collections import Counter
 from collections.abc import Iterator
-from fnmatch import fnmatch
 from functools import cache, lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageOps
+
+from .patterns import matches
 
 
 def deck_folder(deck: dict, config) -> Path:
@@ -38,8 +39,7 @@ def _pictures_in(folder: Path, top: Path, excludes) -> Iterator[str]:
         hidden = any(part.startswith(".") for part in path.relative_to(top).parts)
         if hidden or not path.is_file():
             continue
-        if any(fnmatch(name, pattern)
-               for name in (path.name, relative, str(path)) for pattern in excludes):
+        if matches(path, folder, excludes):
             continue
         if _is_picture(path):
             yield relative

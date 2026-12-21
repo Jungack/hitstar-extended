@@ -7,13 +7,13 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
-from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
 import mutagen
 from mutagen.id3 import ID3
 
 from . import audio, pictures
+from .patterns import matches
 
 # Extensions of audio files that players can't use: reported, so nothing vanishes silently.
 AUDIO_LIKE = {".mp3", ".mp2", ".flac", ".m4a", ".m4b", ".mp4", ".aac", ".alac", ".ogg", ".oga",
@@ -52,6 +52,7 @@ class ScanReport:
     unplayable: list[tuple[int, str, str]] = field(default_factory=list)  # (number, song, path)
     skipped: list[tuple[str, str]] = field(default_factory=list)     # (path, reason)
     excluded: list[str] = field(default_factory=list)
+    unpicked: int = 0                                    # songs without a card, not picked
     copies: list[tuple[str, str]] = field(default_factory=list)      # (path, path it copies)
     deleted: list[tuple[str, int]] = field(default_factory=list)     # (path, card number)
     similar: list[tuple[str, str]] = field(default_factory=list)     # (path, what it resembles)
@@ -118,9 +119,14 @@ def read_tags(audio_file) -> Tags | str:
 
 # --- files -----------------------------------------------------------------------------
 
-def _excluded(path: Path, folder: Path, patterns) -> bool:
-    names = (path.name, str(path), str(path.relative_to(folder)))
-    return any(fnmatch(name, pattern) for name in names for pattern in patterns)
+def _picked(path: Path, folder: Path, only, since: date | None) -> bool:
+    """Is it one of the files that only and since pick? Without them, every file is."""
+    if only and not matches(path, folder, only):
+        return False
+    try:
+        return since is None or date.fromtimestamp(path.stat().st_mtime) >= since
+    except OSError:  # a broken link
+        return False
 
 
 def walk(folder: Path):
@@ -225,8 +231,12 @@ def _convert_for_players(new: list, cache_dir: Path, report: ScanReport) -> list
 
 def scan(store, deck: dict, folders, config, rebalance: bool = False,
          replace_missing_pictures: bool = False, music_excludes=(),
-         picture_excludes=()) -> ScanReport:
+         picture_excludes=(), only=(), since: date | None = None,
+         new_cards: bool = True) -> ScanReport:
     """Find songs in the folders and give each new one a card in the deck.
+
+    only (patterns) and since (a day) pick the files to look at. Without new_cards, the
+    scan only finds the songs of existing cards again and counts the others.
 
     Songs are recognised by their audio, so moved, renamed or retagged files
     keep their card. New cards are numbered in random order, so card numbers
@@ -251,7 +261,9 @@ def scan(store, deck: dict, folders, config, rebalance: bool = False,
             report.missing_folders.append(str(folder))
             continue
         for path in walk(folder):
-            if _excluded(path, folder, music_excludes):
+            if not _picked(path, folder, only, since):
+                continue
+            if matches(path, folder, music_excludes):
                 report.excluded.append(str(path))
                 continue
             opened = _open_audio(path)
@@ -274,6 +286,9 @@ def scan(store, deck: dict, folders, config, rebalance: bool = False,
             card = store.card_for_song(deck_id, content_hash)
             tags = read_tags(audio_file)
             if card is None:
+                if not new_cards:
+                    report.unpicked += 1
+                    continue
                 if isinstance(tags, str):
                     report.skipped.append((str(path), tags))
                     continue
@@ -296,6 +311,8 @@ def scan(store, deck: dict, folders, config, rebalance: bool = False,
                 report.changed.append((card["card_number"],
                                        f"{tags.artist} - {tags.title} ({tags.year})"))
 
+    if not new_cards:  # files that wouldn't get a card aren't worth a line then
+        report.skipped, report.copies = [], []
     new = _convert_for_players(new, config.cache_dir, report)
     random.shuffle(new)
     number = store.next_card_number(deck_id)

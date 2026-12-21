@@ -167,6 +167,22 @@ uv run hitstar-extended batch --folder ~/Music/New     # scan this folder instea
 uv run hitstar-extended batch --reprint-existing       # also print the cards these songs already have
 ```
 
+**Only some songs of a big library.** Set `pick_songs: true`, and a song gets a card only
+when you pick it:
+
+```bash
+uv run hitstar-extended batch --only 'Queen/*' --only '*Wind of Change*'   # by artist, album or title
+uv run hitstar-extended batch --since 2026-12-24                           # by the day of the file
+```
+
+- `--only` patterns match the file's name or its path inside the music folder. Upper and
+  lower case don't matter.
+- `--since` goes by the file's date: songs you downloaded on that day or later.
+- Without a pick, `scan` makes no cards. It only finds the songs again that you moved or
+  renamed, so the music folder can be one you share with other programs.
+
+Both options also work without the setting; then they limit one `scan` or `batch`.
+
 The scan report lists every file it couldn't use, and why:
 
 - tags missing or wrong (an artist, a title and a year from 1900 to next year are required);
@@ -527,7 +543,8 @@ ssh SERVER 'cd /opt/hitstar-extended && .venv/bin/hitstar-extended list | tail -
   line: it would delete that music.
 - The player reads the database on every request, so it needs no restart.
 - Make and change cards only on your computer. Each copy replaces the database on the
-  server. Don't run `scan` there: it would make cards for all the music there.
+  server. Don't run `scan` there: without `pick_songs`, it would make cards for all the
+  music there.
 - A deck made with `--picture-folder` remembers that folder's full path. If its photos
   are somewhere else on the server, run `.venv/bin/hitstar-extended deck pictures DECK
   FOLDER` there after each copy.

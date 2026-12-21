@@ -179,6 +179,28 @@ def test_list_checks_the_songs_after_the_music_moved(run, config, tmp_path, monk
     assert len(cards_of(config)) == 18
 
 
+def test_pick_songs_makes_cards_only_for_picked_songs(run, config, tmp_path):
+    """music_folders is a whole library, and only some of its songs belong in the game."""
+    set_config(run, pick_songs=True)
+    out = run("batch")
+    assert "19 song(s) have no card. pick_songs is on" in out and "Nothing to print." in out
+    assert "0 new card(s), 0 already had one, 0 file(s) skipped." in out
+    out = run("batch", "--only", "hollow pines/*", "--only", "*KÖLN*")
+    assert "song(s) have no card" not in out
+    picked = [card["card_number"] for card in cards_of(config)]
+    assert manifest(tmp_path, "batch")["cards"] == picked and len(picked) == 3
+    assert "3 new card(s)" in run("batch", "--folder", MUSIC_LATER)  # a named folder is a pick
+    assert "0 new card(s), 3 already had one" in run("scan")
+    assert "0 new card(s)" in run("batch", "--since", "2999-01-01")
+    assert "15 new card(s), 3 already had one" in run("batch", "--since", "2000-01-01")
+
+
+def test_since_wants_a_day(run, capsys):
+    with pytest.raises(SystemExit):
+        run("scan", "--since", "24.12.2026")
+    assert "'24.12.2026' is not a day like 2026-12-24" in capsys.readouterr().err
+
+
 def test_delete_and_restore(run, config):
     run("scan", "--folder", MUSIC_LATER)
     out = run("delete", "2")

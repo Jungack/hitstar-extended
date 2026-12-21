@@ -10,6 +10,13 @@
 music_folders:
   - ~/Music
 
+# Which songs get a card.
+# false: every song in music_folders.
+# true: only songs you pick with --only, --since or --folder, for a music library
+#   that also holds songs you don't want in the game. A scan without a pick then
+#   finds moved songs again and makes no cards.
+pick_songs: false
+
 # Root folder of pictures. Inside it, one subfolder per year (e.g. 1985, 2000),
 # which may hold more folders (e.g. 2016/London). No year folders? See below.
 pictures_folder: ~/Pictures
@@ -108,8 +115,10 @@ picture_crop: center
 # any year folder (least-used first) instead of printing the back without a picture.
 picture_any_year_fallback: false
 
-# Glob patterns of music files to skip while scanning (matched against filename
-# and path). Repeatable on the command line too: scan --exclude '*Demo*'.
+# Glob patterns of music files to skip while scanning. They match the file's name or
+# its path inside the music folder, or its full path when they start with /. Upper
+# and lower case don't matter. Repeatable on the command line too:
+# scan --exclude '*Demo*'.
 music_excludes: []
 
 # Glob patterns of pictures to skip (e.g. 'bad*').

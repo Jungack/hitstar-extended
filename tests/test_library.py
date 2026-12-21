@@ -1,6 +1,8 @@
+import os
 import shutil
 import wave
 from collections import Counter
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import mutagen
@@ -11,6 +13,7 @@ from mutagen.mp4 import MP4, MP4FreeForm
 from PIL import Image
 
 from hitstar_extended import library, pictures
+from hitstar_extended.patterns import matches
 from tests import helpers
 from tests.helpers import MUSIC, MUSIC_LATER, PICTURES
 
@@ -330,6 +333,60 @@ def test_missing_folders_are_reported_and_missing_pictures_stop_the_scan(store, 
 def test_excluded_files(store, config):
     report = scan(store, config, [MUSIC], music_excludes=["*Demo*", "Unsorted/*"])
     assert len(report.excluded) == 2 and report.skipped == [] and report.copies == []
+
+
+@pytest.mark.parametrize("pattern, expected", [
+    ("queen/*", True),                 # its path inside the folder; case doesn't matter
+    ("*QUEEN*", True),
+    ("*/Queen/*", True),
+    ("02 - Été*", True),               # its name
+    ("*music*", False),                # the folder itself doesn't count ...
+    ("/srv/Music/Queen/*", True),      # ... unless the pattern is a full path
+    ("/srv/Music/ABBA/*", False),
+    ("Queen", False),                  # the whole name, not a part of it
+])
+def test_patterns(pattern, expected):
+    folder = Path("/srv/Music")
+    assert matches(folder / "Queen/Jazz/02 - été.mp3", folder, [pattern]) is expected
+
+
+def test_only_picks_songs_by_artist_or_title(store, config):
+    report = scan(store, config, [MUSIC], only=["grauwerk/*", "*paper planes*"])
+    assert {card["artist"] for card in report.created} == {"Grauwerk", "Hollow Pines"}
+    assert [card["title"] for card in report.created if card["artist"] == "Hollow Pines"] == \
+        ["Paper Planes Over Lisbon"]
+    assert report.skipped == [] and report.unpicked == 0  # the other files weren't looked at
+
+
+def test_since_picks_songs_by_the_day_of_their_file(store, config, tmp_path):
+    lib = tmp_path / "lib"
+    old, new = helpers.copy(helpers.MP3, lib), helpers.copy(helpers.FLAC, lib)
+    (lib / "broken link.mp3").symlink_to(tmp_path / "gone.mp3")
+    today = date.today()
+    midnight = datetime.combine(today, datetime.min.time()).timestamp()
+    os.utime(old, (midnight - 1, midnight - 1))
+    os.utime(new, (midnight, midnight))
+    assert scan(store, config, [lib], since=today + timedelta(days=1)).created == []
+    assert [c["title"] for c in scan(store, config, [lib], since=today).created] == \
+        ["Regen über Köln"]
+    assert len(scan(store, config, [lib], since=today - timedelta(days=1)).created) == 1
+
+
+def test_without_new_cards_a_scan_only_finds_the_deck_again(store, config, tmp_path):
+    """A big shared library: its other songs get no card and no lines in the report."""
+    lib = helpers.copy_tree(MUSIC, tmp_path / "lib")
+    config.music_folders = [lib]
+    scan(store, config, [lib], only=["Grauwerk/*"])
+    before = by_title(store, "Regen über Köln")
+    (lib / "Moved").mkdir()
+    next(lib.rglob("01. Regen über Köln.flac")).rename(lib / "Moved" / "Regen.flac")
+
+    report = scan(store, config, [lib], new_cards=False)
+    assert report.created == [] and report.skipped == [] and report.copies == []
+    assert [new for _, new in report.moved] == ["Moved/Regen.flac"] and report.unplayable == []
+    assert by_title(store, "Regen über Köln") == before
+    songs = len(scan(store, config, [lib]).created)
+    assert report.unpicked == songs + 1  # the one without a year can't get a card anyway
 
 
 def test_deleted_cards_stay_deleted(store, config):

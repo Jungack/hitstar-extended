@@ -66,6 +66,13 @@ def _cards_by_number(store, deck: dict, numbers, deleted: bool = False) -> list[
     return cards
 
 
+def _day(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a day like 2026-12-24") from None
+
+
 def _parse_numbers(text: str) -> list[int]:
     try:
         return [int(part) for part in text.split(",") if part.strip()]
@@ -145,6 +152,9 @@ def _report_scan(report: library.ScanReport, deck: dict) -> None:
     section("Excluded by pattern", report.excluded)
     section("Music folders not found", report.missing_folders)
     section("Pictures", report.picture_notes)
+    if report.unpicked:
+        print(f"{report.unpicked} song(s) have no card. pick_songs is on, so pick the ones you "
+              f"want: --only 'Artist/*', --since YYYY-MM-DD or --folder DIR.")
     print(f"Deck {deck['name']!r}: {len(report.created)} new card(s), "
           f"{len(report.existing)} already had one, {len(report.skipped)} file(s) skipped"
           + (f", {len(report.unplayable)} card(s) can't play." if report.unplayable else "."))
@@ -161,7 +171,10 @@ def _scan(config, store, args) -> tuple[dict, library.ScanReport]:
     folders = args.folder or config.music_folders
     if not folders:
         raise CommandError("no music folders: set music_folders in the config or use --folder")
+    picked = bool(args.folder or args.only or args.since)
     report = library.scan(store, deck, folders, config, rebalance=args.rebalance,
+                          only=args.only, since=args.since,
+                          new_cards=picked or not config.pick_songs,
                           replace_missing_pictures=args.replace_missing_pictures,
                           music_excludes=[*config.music_excludes, *args.exclude],
                           picture_excludes=[*config.picture_excludes, *args.exclude_picture])
@@ -497,6 +510,11 @@ def _parser() -> argparse.ArgumentParser:
     def scan_options(sub):
         sub.add_argument("--folder", action="append", type=Path,
                          help="scan this music folder instead of music_folders (repeatable)")
+        sub.add_argument("--only", action="append", default=[], metavar="GLOB",
+                         help="only music files matching this pattern, e.g. 'Artist/*' or "
+                              "'*Title*' (repeatable)")
+        sub.add_argument("--since", type=_day, metavar="YYYY-MM-DD",
+                         help="only music files from this day on")
         sub.add_argument("--rebalance", action="store_true",
                          help="give every card its picture again, spread evenly")
         sub.add_argument("--replace-missing-pictures", action="store_true",

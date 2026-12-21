@@ -56,6 +56,7 @@ class Config:
     picture_crop: str = "center"  # or "smart": keep the people whole (see framing.py)
     pictures_by_year: bool = True  # False: any picture can go on any card
     picture_any_year_fallback: bool = False
+    pick_songs: bool = False  # True: only songs picked on the command line get a card
     music_excludes: list[str] = field(default_factory=list)
     picture_excludes: list[str] = field(default_factory=list)
 
