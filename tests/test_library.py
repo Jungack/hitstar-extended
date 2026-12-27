@@ -389,6 +389,42 @@ def test_without_new_cards_a_scan_only_finds_the_deck_again(store, config, tmp_p
     assert report.unpicked == songs + 1  # the one without a year can't get a card anyway
 
 
+def test_a_scan_for_one_deck_finds_the_moved_songs_of_the_others(store, config, tmp_path):
+    """Two decks on one library: songs that only the second deck has move, and a scan
+    for the first deck, which makes no cards, finds them again for both."""
+    lib = helpers.copy_tree(MUSIC, tmp_path / "lib")
+    config.music_folders = [lib]
+    scan(store, config, [lib], only=["Grauwerk/*"])
+    other = store.create_deck("second")
+    made = library.scan(store, other, [lib / "Hollow Pines"], config).created
+    assert len(made) == 2
+    (lib / "Hollow Pines").rename(lib / "HP")
+    assert len(library.unplayable(store, other["deck_id"], [lib])) == 2
+
+    report = scan(store, config, [lib], new_cards=False)
+    assert report.created == [] and len(report.moved) == 2
+    assert library.unplayable(store, other["deck_id"], [lib]) == []
+    assert all(store.playable_card(card["token"])["path"].startswith("HP/") for card in made)
+    assert len(store.cards(store.deck("default")["deck_id"])) == 3  # Grauwerk only
+
+
+def test_a_new_card_for_a_song_of_another_deck_leaves_its_file(store, config, tmp_path):
+    """The second deck's copy of a song can go: the first deck keeps playing its own file."""
+    lib = helpers.copy_tree(MUSIC, tmp_path / "lib")
+    config.music_folders = [lib]
+    scan(store, config, [lib], only=["Grauwerk/*"])
+    regen = by_title(store, "Regen über Köln")
+    copy = helpers.copy(lib / REGEN, lib / "Second" / "Grauwerk")
+    other = store.create_deck("second")
+    report = library.scan(store, other, [lib / "Second"], config)
+    assert [card["title"] for card in report.created] == ["Regen über Köln"]
+    assert report.moved == []
+    assert store.song(regen["content_hash"])["path"] == REGEN
+    copy.unlink()
+    for deck in (store.deck("default"), other):
+        assert library.unplayable(store, deck["deck_id"], [lib]) == []
+
+
 def test_deleted_cards_stay_deleted(store, config):
     scan(store, config, [MUSIC_LATER])
     card = by_title(store, "Modem Song")

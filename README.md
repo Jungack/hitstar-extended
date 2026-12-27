@@ -181,7 +181,8 @@ uv run hitstar-extended batch --since 2026-12-24                           # by 
 - Without a pick, `scan` makes no cards. It only finds the songs again that you moved or
   renamed, so the music folder can be one you share with other programs.
 
-Both options also work without the setting; then they limit one `scan` or `batch`.
+You can also use `--only` and `--since` with `pick_songs: false`. They then count for that
+one command only: the next plain `batch` makes cards for all the other songs.
 
 The scan report lists every file it couldn't use, and why:
 
@@ -252,6 +253,9 @@ codes. The cards you work on are the deck's **draft**: `scan`, `delete`, `restor
 photo changes edit the draft. A **version** is a frozen copy of the draft, for example
 the set you printed. Committing a version only saves it in the database; it gets a
 folder when you print it.
+
+The decks share the music folders. A song can have a card in several decks, and when
+its file moves, a `scan` for any deck finds it again for all of them.
 
 ```bash
 uv run hitstar-extended deck create party                    # new empty deck
@@ -488,7 +492,8 @@ knows. A printed card keeps working as long as:
 3. **The music is in `music_folders`.** Cards remember each song by its path inside the
    music folder (for example `ABBA/Gold/Dancing Queen.m4a`), so the whole folder can
    move: change `music_folders`.
-   - If you move or rename songs inside it, run `scan` again: the cards follow the files.
+   - If you move or rename songs inside it, run `scan` again, for any deck: the cards of
+     every deck follow the files.
    - `scan` and `list` show the cards whose song file is missing: they can't play.
 4. **The photos are in `pictures_folder`.** Cards remember their photo relative to that
    folder (for example `2000/IMG_2041.jpg`). Without it, Reveal shows the text only.

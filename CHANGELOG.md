@@ -3,6 +3,16 @@
 All notable changes are listed here. Version numbers follow
 [Semantic Versioning](https://semver.org).
 
+## 1.1.1 (2026-12-26)
+
+- **Decks share the songs**: a `scan` for one deck also finds the songs of the other
+  decks again when their files have moved. Before, the other decks' cards stayed silent
+  until a scan for each of them.
+- A new card for a song that another deck already plays no longer switches that song to
+  the new card's file. Deleting that copy afterwards silences no card.
+- With `pick_songs`, the scan report counts the songs that have no card *in this deck*.
+  Songs whose cards are all in other decks count too.
+
 ## 1.1.0 (2026-12-21)
 
 - **Picking songs from a big library**: `scan` and `batch` take `--only PATTERN` (by

@@ -183,7 +183,7 @@ def test_pick_songs_makes_cards_only_for_picked_songs(run, config, tmp_path):
     """music_folders is a whole library, and only some of its songs belong in the game."""
     set_config(run, pick_songs=True)
     out = run("batch")
-    assert "19 song(s) have no card. pick_songs is on" in out and "Nothing to print." in out
+    assert "19 song(s) have no card in this deck. pick_songs is on" in out and "Nothing to print." in out
     assert "0 new card(s), 0 already had one, 0 file(s) skipped." in out
     out = run("batch", "--only", "hollow pines/*", "--only", "*KÖLN*")
     assert "song(s) have no card" not in out

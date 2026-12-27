@@ -239,8 +239,9 @@ def scan(store, deck: dict, folders, config, rebalance: bool = False,
     scan only finds the songs of existing cards again and counts the others.
 
     Songs are recognised by their audio, so moved, renamed or retagged files
-    keep their card. New cards are numbered in random order, so card numbers
-    tell nothing about the year. Existing cards don't change, except that a
+    keep their card. The decks share the songs, so a scan for one deck also finds
+    the moved songs of the others. New cards are numbered in random order, so card
+    numbers tell nothing about the year. Existing cards don't change, except that a
     card without a picture gets one once there is a picture for it (see pictures.assign).
     Songs are saved by their path inside config.music_folders where they can be
     (see song_path), also songs that were saved by their full path before.
@@ -283,6 +284,9 @@ def scan(store, deck: dict, folders, config, rebalance: bool = False,
                 continue
             seen[content_hash] = str(path)
 
+            song = store.song(content_hash)
+            if song is not None:  # the cards of every deck that has it play it
+                _follow_move(store, song, path, kind, music_folders, report)
             card = store.card_for_song(deck_id, content_hash)
             tags = read_tags(audio_file)
             if card is None:
@@ -301,7 +305,6 @@ def scan(store, deck: dict, folders, config, rebalance: bool = False,
                 new_tags[key] = str(path)
                 new.append((content_hash, tags, path, kind))
                 continue
-            _follow_move(store, content_hash, path, kind, music_folders, report)
             if card["deleted_at"]:
                 report.deleted.append((str(path), card["card_number"]))
                 continue
@@ -317,7 +320,8 @@ def scan(store, deck: dict, folders, config, rebalance: bool = False,
     random.shuffle(new)
     number = store.next_card_number(deck_id)
     for content_hash, tags, path, kind in new:
-        store.save_song(content_hash, song_path(path, music_folders), kind)
+        if store.song(content_hash) is None:  # a song of another deck keeps its file
+            store.save_song(content_hash, song_path(path, music_folders), kind)
         report.created.append(store.add_card(
             deck_id, number, new_token(), content_hash, tags.year, tags.artist, tags.title,
             tags.album))
@@ -354,22 +358,23 @@ def unplayable(store, deck_id: int, music_folders) -> list[tuple[int, str, str]]
     return sorted(gone)
 
 
-def _follow_move(store, content_hash: str, path: Path, kind: str, music_folders,
+def _follow_move(store, song: dict, path: Path, kind: str, music_folders,
                  report: ScanReport) -> None:
-    """Point the song at this file if its known file is gone or now holds other audio.
+    """Point a known song at this file if its known file is gone or now holds other audio.
 
-    A song known by its full path while it is in a music folder (saved before songs
-    were kept by their path inside the folder) is saved the new way, without a report.
+    Songs are shared by the decks, so the cards of every deck play the new file, whichever
+    deck the scan was for. A song known by its full path while it is in a music folder
+    (saved before songs were kept by their path inside the folder) is saved the new way,
+    without a report.
     """
     stored = song_path(path, music_folders)
-    song = store.song(content_hash)
-    if song is not None and song["path"] == stored:
+    if song["path"] == stored:
         return
-    known = song_file(store, song, music_folders) if song else None
+    known = song_file(store, song, music_folders)
     if known is not None and not _same_file(known, path):
         return  # its known file still holds the song: this file is a copy
-    store.save_song(content_hash, stored, kind)
-    if song is not None and known is None:
+    store.save_song(song["content_hash"], stored, kind)
+    if known is None:
         report.moved.append((song["path"], stored))
 
 

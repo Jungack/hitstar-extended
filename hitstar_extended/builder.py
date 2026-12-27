@@ -139,7 +139,7 @@ def _report_scan(report: library.ScanReport, deck: dict) -> None:
     section("Skipped (no card)", [f"{path}: {reason}" for path, reason in report.skipped])
     section("Same audio as another file (no second card)",
             [f"{path}  = {other}" for path, other in report.copies])
-    section("Moved files (the card now plays the new file)",
+    section("Moved files (their cards, in every deck, now play the new file)",
             [f"{old} -> {new}" for old, new in report.moved])
     section("Song file not found: these cards can't play until a scan finds the file",
             [f"No. {number:>3}  {song}: {path}" for number, song, path in report.unplayable])
@@ -153,8 +153,8 @@ def _report_scan(report: library.ScanReport, deck: dict) -> None:
     section("Music folders not found", report.missing_folders)
     section("Pictures", report.picture_notes)
     if report.unpicked:
-        print(f"{report.unpicked} song(s) have no card. pick_songs is on, so pick the ones you "
-              f"want: --only 'Artist/*', --since YYYY-MM-DD or --folder DIR.")
+        print(f"{report.unpicked} song(s) have no card in this deck. pick_songs is on, so pick "
+              f"the ones you want: --only 'Artist/*', --since YYYY-MM-DD or --folder DIR.")
     print(f"Deck {deck['name']!r}: {len(report.created)} new card(s), "
           f"{len(report.existing)} already had one, {len(report.skipped)} file(s) skipped"
           + (f", {len(report.unplayable)} card(s) can't play." if report.unplayable else "."))
