@@ -21,10 +21,11 @@ import json
 import math
 import os
 import tempfile
+import threading
 import urllib.request
 from pathlib import Path
 
-from . import pictures
+from . import photos
 
 _ZOO = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/"
         "48b10fa505aeb51fbd127fc60a5c660040e823b7/models/")
@@ -108,28 +109,44 @@ def _detectors(cache_dir: str):
 
 # --- finding people --------------------------------------------------------------------
 
+_DETECTING = threading.Lock()  # the detectors are shared: one picture at a time
+
+
+def _cached(path: Path) -> dict | None:
+    try:
+        found = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return found if found.get("version") == VERSION else None
+
+
 def find(path: Path, cache_dir: Path) -> dict:
     """Faces and people in a picture as [x, y, w, h, score] fractions of its upright size."""
     folder = Path(cache_dir) / "people"
     cached = folder / f"{_sha256(path)}.json"
-    if cached.is_file():
-        found = json.loads(cached.read_text())
-        if found.get("version") == VERSION:
+    found = _cached(cached)
+    if found:
+        return found
+    with _DETECTING:
+        found = _cached(cached)  # another task may have looked meanwhile
+        if found:
             return found
-    img = pictures.open_upright(path, DETECT_SIZE)
-    img.thumbnail((DETECT_SIZE, DETECT_SIZE))
-    faces_net, people_net = _detectors(str(cache_dir))
-    width, height = img.size
+        img = photos.open_upright(path, DETECT_SIZE)
+        img.thumbnail((DETECT_SIZE, DETECT_SIZE))
+        faces_net, people_net = _detectors(str(cache_dir))
+        width, height = img.size
 
-    def fractions(boxes):
-        return [[round(x / width, 4), round(y / height, 4), round(w / width, 4),
-                 round(h / height, 4), round(score, 4)] for x, y, w, h, score in boxes]
+        def fractions(boxes):
+            return [[round(x / width, 4), round(y / height, 4), round(w / width, 4),
+                     round(h / height, 4), round(score, 4)] for x, y, w, h, score in boxes]
 
-    found = {"version": VERSION, "ratio": round(width / height, 6),
-             "faces": fractions(_faces(img, faces_net)),
-             "people": fractions(_people(img, people_net))}
-    folder.mkdir(parents=True, exist_ok=True)
-    cached.write_text(json.dumps(found) + "\n")
+        found = {"version": VERSION, "ratio": round(width / height, 6),
+                 "faces": fractions(_faces(img, faces_net)),
+                 "people": fractions(_people(img, people_net))}
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = cached.with_name(f".{cached.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(found) + "\n")
+        os.replace(tmp, cached)  # never half written for whoever reads it
     return found
 
 

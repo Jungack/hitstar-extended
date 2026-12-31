@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>hitstar-extended admin</title>
+  <link rel="stylesheet" href="/admin/static/style.css">
+  <script type="module" src="/admin/static/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/">hitstar-extended <span>admin</span></a>
+    <nav id="nav"></nav>
+    <div class="top-tools">
+      <div class="lang" id="lang"></div>
+      <button type="button" class="link" id="logout" hidden></button>
+    </div>
+  </header>
+  <main id="main"><p class="loading">…</p></main>
+  <aside id="jobs" class="jobs" hidden></aside>
+  <div id="player" class="player" hidden>
+    <span id="player-title"></span>
+    <audio id="audio" controls preload="none"></audio>
+    <button type="button" class="icon" id="player-close" aria-label="close">×</button>
+  </div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="modal" class="modal" hidden></div>
+</body>
+</html>

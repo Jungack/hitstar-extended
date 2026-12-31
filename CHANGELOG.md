@@ -3,6 +3,47 @@
 All notable changes are listed here. Version numbers follow
 [Semantic Versioning](https://semver.org).
 
+## 2.0.0 (2026-12-31)
+
+A new way to make the cards: an admin page in the browser, and versions that you change
+and commit. Printed cards keep working: `hitstar-extended migrate` updates a database of
+version 1 (see the README, "Updating from version 1").
+
+- **Admin page** (`hitstar-extended admin`), in English and French. Pick songs and
+  photos from the library folders, as files or whole folders, with thumbnails or as a
+  list. Check the songs' tags and fix them, with undo. Choose a card's photo or let
+  chance choose, preview cards, print, and download the prints one by one or as a zip.
+- **Password**: set with `hitstar-extended password`, kept as a scrypt hash. Failed logins
+  are logged for fail2ban (`deploy/fail2ban/` has a filter and a jail), and an address
+  with 10 wrong passwords in 15 minutes is refused for a while. `admin_login: false`
+  turns the password off; the page then answers only this computer and private networks.
+- **Library folders** (`library_folders`) replace `music_folders`, `pictures_folder`,
+  `pick_songs` and the patterns. Songs and photos are picked from them, and remembered
+  by their full path. hitstar-extended's own cache and prints never show in them.
+- **Versions**: a deck has committed versions, whose cards play, and at most one draft.
+  Committing gives the new cards their numbers, in random order, and QR codes. The cards
+  of every committed version keep playing.
+- **Cards that come back**: a song taken out and put back later gets its old card, with
+  the same number and QR code. `songs replace` plays another file on the same card.
+  `songs relink` finds moved song files by their audio.
+- **Settings per version**: how photos go with songs (`match: year`, with the fallback
+  `nearest`, `any` or `none`, or `match: random`), cropping, and the print layout. The
+  config's settings are the defaults for new decks. Version 1's `pictures_by_year`,
+  `picture_any_year_fallback` and `picture_crop` still count, as `photo_match`,
+  `photo_year_fallback` and `photo_crop`.
+- **Photos**: each version has its own photos. A photo's year comes from its folder, its
+  name, the camera, or the year you set. A photo chosen by hand stays; the least used
+  photos go on the other cards, by chance. Cards that were committed keep their photo
+  when songs or photos are added.
+- **Printing**: only committed versions print. Print all cards and the rules, the cards
+  that are new or changed since the version before, the cards you pick, or a test sheet,
+  into `<output_dir>/<deck>/<version>/`.
+- **Commands**: `deck`, `version`, `songs`, `photos`, `match`, `settings`, `tags`,
+  `print`, `serve`, `admin`, `password` and `migrate`. `scan`, `batch`, `list`,
+  `reprint`, `delete`, `restore` and `rules` are gone: printing a version makes its rules.
+- Previews and prints at the same time no longer crash the PDF renderer, and finding
+  people for smart cropping writes its cache safely.
+
 ## 1.1.1 (2026-12-26)
 
 - **Decks share the songs**: a `scan` for one deck also finds the songs of the other

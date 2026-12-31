@@ -1,13 +1,14 @@
+import os
 from pathlib import Path
 
 import pytest
 
 from hitstar_extended.config import Config, ConfigError, load_config
+from tests.conftest import PROJECT
 
 
 @pytest.fixture(autouse=True)
 def no_env(monkeypatch):
-    import os
     for name in list(os.environ):
         if name.startswith("HITSTAR_EXTENDED_"):
             monkeypatch.delenv(name)
@@ -22,74 +23,76 @@ def write(tmp_path, text, name="config.yaml"):
 def test_defaults_without_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     cfg = load_config(None)
-    assert (cfg.page, cfg.duplex, cfg.rows, cfg.cols) == ("A4", "long-edge", 3, 2)
-    assert (cfg.card_w_cm, cfg.card_h_cm, cfg.corner_radius_mm) == (8.5, 5.5, 3.0)
-    assert cfg.db_backend == "sqlite" and cfg.db_port == 3306
-    assert cfg.picture_any_year_fallback is False and cfg.music_excludes == []
-    assert cfg.pick_songs is False
-    assert cfg.pictures_by_year is True
+    assert cfg.library_folders == [] and cfg.deck == ""
     assert cfg.db_path == tmp_path / "cards.db"
     assert cfg.cache_dir == tmp_path / "cache"
     assert cfg.output_dir == tmp_path / "output"
-    assert cfg.deck == "default"
-
-
-def test_the_default_deck_can_have_any_deck_name(tmp_path, monkeypatch):
-    cfg = load_config(write(tmp_path, "deck: Les tubes de la famille Dupont\n"))
-    assert cfg.deck == "Les tubes de la famille Dupont"
-    monkeypatch.setenv("HITSTAR_EXTENDED_DECK", "Noël 2026")
-    assert load_config(write(tmp_path, "deck: other\n")).deck == "Noël 2026"
+    assert cfg.admin_login is True and cfg.admin_password_file == tmp_path / "admin-password"
+    settings = cfg.new_deck_settings()
+    assert (settings.match, settings.year_fallback, settings.crop) == ("year", "nearest", "center")
+    assert (settings.page, settings.duplex, settings.rows, settings.cols) == ("A4", "long-edge", 3, 2)
+    assert cfg.db_backend == "sqlite" and cfg.db_port == 3306
 
 
 def test_load_from_file(tmp_path):
     cfg = load_config(write(tmp_path,
-        "music_folders: [/music, /more]\npictures_folder: /pics\ndb_path: /data/cards.db\n"
+        "library_folders: [/music, /photos]\ndb_path: /data/cards.db\n"
         "base_url: https://example.com/\npage: Letter\nduplex: short-edge\nrows: 4\ncols: 2\n"
-        "margin_mm: 5\nspacing_mm: 2\n"
-        "music_excludes: ['*Demo*']\npicture_excludes: ['bad*', 'Thumbs.db']\n"))
-    assert cfg.music_folders == [Path("/music"), Path("/more")]
-    assert cfg.pictures_folder == Path("/pics")
-    assert cfg.cache_dir == Path("/data/cache")
-    assert (cfg.page, cfg.duplex, cfg.rows, cfg.cols) == ("Letter", "short-edge", 4, 2)
-    assert cfg.base_url == "https://example.com"
-    assert cfg.music_excludes == ["*Demo*"]
-    assert cfg.picture_excludes == ["bad*", "Thumbs.db"]
+        "margin_mm: 5\nspacing_mm: 2\nphoto_match: Random\nphoto_crop: smart\n"
+        "admin_login: false\ndeck: Les tubes de la famille Dupont\n"))
+    assert cfg.library_folders == [Path("/music"), Path("/photos")]
+    assert (cfg.cache_dir, cfg.admin_password_file) == \
+        (Path("/data/cache"), Path("/data/admin-password"))
+    assert cfg.base_url == "https://example.com" and cfg.admin_login is False
+    assert cfg.deck == "Les tubes de la famille Dupont"
+    settings = cfg.new_deck_settings()
+    assert (settings.page, settings.duplex, settings.rows, settings.match, settings.crop) == \
+        ("Letter", "short-edge", 4, "random", "smart")
+
+
+def test_settings_of_version_1_still_count(tmp_path):
+    """A config of version 1 loads: its photo settings under their new names, the music
+    and pictures folders for 'migrate', and the settings that went away are ignored."""
+    cfg = load_config(write(tmp_path,
+        "music_folders: [/music]\npictures_folder: /pics\npictures_by_year: false\n"
+        "picture_any_year_fallback: true\npicture_crop: smart\npick_songs: true\n"
+        "music_excludes: ['*Demo*']\npicture_excludes: ['Thumbs.db']\n"))
+    assert (cfg.music_folders, cfg.pictures_folder) == ([Path("/music")], Path("/pics"))
+    assert cfg.picture_excludes == ["Thumbs.db"]
+    assert (cfg.photo_match, cfg.photo_year_fallback, cfg.photo_crop) == ("random", "any", "smart")
+    cfg = load_config(write(tmp_path, "pictures_by_year: true\npicture_any_year_fallback: false\n"
+                                      "photo_year_fallback: nearest\n"))
+    assert (cfg.photo_match, cfg.photo_year_fallback) == ("year", "nearest")  # the new name wins
 
 
 def test_relative_paths_count_from_the_config_folder(tmp_path, monkeypatch):
     folder = tmp_path / "site"
     folder.mkdir()
     monkeypatch.chdir(tmp_path)
-    cfg = load_config(write(folder, "music_folders: [music]\npictures_folder: pics\n"
+    cfg = load_config(write(folder, "library_folders: [music, ~/photos]\n"
                                     "db_path: data/cards.db\noutput_dir: prints\n"))
-    assert cfg.music_folders == [folder / "music"]
-    assert cfg.pictures_folder == folder / "pics"
+    assert cfg.library_folders == [folder / "music", Path.home() / "photos"]
     assert cfg.db_path == folder / "data/cards.db"
     assert cfg.cache_dir == folder / "data/cache"
     assert cfg.output_dir == folder / "prints"
-    cfg = load_config(write(folder, "cache_dir: /var/cache/cards\n"))
-    assert cfg.cache_dir == Path("/var/cache/cards")
-    assert cfg.output_dir == folder / "output"
+    assert load_config(write(folder, "cache_dir: /var/cache/cards\n")).cache_dir == \
+        Path("/var/cache/cards")
 
 
 def test_environment_overrides_the_file(tmp_path, monkeypatch):
-    path = write(tmp_path, "base_url: http://from-file.example\npage: A4\n")
-    monkeypatch.setenv("HITSTAR_EXTENDED_PAGE", "Letter")
+    path = write(tmp_path, "base_url: http://from-file.example\npage: A4\n"
+                           "library_folders: [/from/file]\n")
+    monkeypatch.setenv("HITSTAR_EXTENDED_PAGE", "letter")
     monkeypatch.setenv("HITSTAR_EXTENDED_DB_PATH", "/srv/env.db")
-    monkeypatch.setenv("HITSTAR_EXTENDED_MUSIC_FOLDERS", "/a:/b")
-    monkeypatch.setenv("HITSTAR_EXTENDED_PICTURE_EXCLUDES", "bad*, *.tmp")
-    monkeypatch.setenv("HITSTAR_EXTENDED_PICTURE_ANY_YEAR_FALLBACK", "yes")
-    monkeypatch.setenv("HITSTAR_EXTENDED_PICTURE_CROP", "Smart")
+    monkeypatch.setenv("HITSTAR_EXTENDED_LIBRARY_FOLDERS", "/media/disk:/var/opt/photos")
+    monkeypatch.setenv("HITSTAR_EXTENDED_ADMIN_LOGIN", "no")
     monkeypatch.setenv("HITSTAR_EXTENDED_PICTURES_BY_YEAR", "no")
     monkeypatch.setenv("HITSTAR_EXTENDED_OUTPUT_DIR", "/var/opt/cards/output")
     cfg = load_config(path)
     assert cfg.page == "Letter"
     assert cfg.db_path == Path("/srv/env.db")
-    assert cfg.music_folders == [Path("/a"), Path("/b")]
-    assert cfg.picture_excludes == ["bad*", "*.tmp"]
-    assert cfg.picture_any_year_fallback is True
-    assert cfg.picture_crop == "smart"
-    assert cfg.pictures_by_year is False
+    assert cfg.library_folders == [Path("/media/disk"), Path("/var/opt/photos")]
+    assert cfg.admin_login is False and cfg.photo_match == "random"
     assert cfg.output_dir == Path("/var/opt/cards/output")
     assert cfg.base_url == "http://from-file.example"
 
@@ -109,13 +112,43 @@ def test_missing_config_file_is_explained(tmp_path):
     "rows: 0\n", "margin_mm: -1\n", "corner_radius_mm: -1\n", "corner_radius_mm: 50\n",
     "jpg_dpi: 50\n", "output_format: png\n", "db_backend: postgres\n",
     "db_backend: mariadb\n", "db_backend: mariadb\ndb_user: cards\n",
-    "rows: many\n", "picture_any_year_fallback: maybe\n", "pictures_by_year: sometimes\n", "picture_crop: faces\n",
+    "rows: many\n", "admin_login: maybe\n", "pictures_by_year: sometimes\n",
+    "photo_crop: faces\n", "photo_match: colour\n", "photo_year_fallback: later\n",
+    "library_folders: 3\n",
     "base_url: cards.example.com\n", "base_url: ftp://cards.example.com\n",
     "base_url: https://cards.example.com/?x=1\n",
 ])
 def test_invalid_settings_are_rejected(tmp_path, text):
     with pytest.raises(ConfigError):
         load_config(write(tmp_path, text))
+
+
+def test_one_library_folder_may_be_written_without_a_list(tmp_path):
+    assert load_config(write(tmp_path, "library_folders: /one/folder\n")).library_folders == \
+        [Path("/one/folder")]
+
+
+def test_library_folders_must_be_full_paths():
+    with pytest.raises(ConfigError, match="full path"):
+        Config(library_folders=[Path("music")]).validate()
+
+
+def test_library_folders_cannot_be_the_programs_own(tmp_path):
+    text = f"db_path: {tmp_path}/data/cards.db\noutput_dir: {tmp_path}/output\n"
+    for folder in (tmp_path / "output" / "Family", tmp_path / "data" / "cache"):
+        with pytest.raises(ConfigError, match="hitstar-extended's own files"):
+            load_config(write(tmp_path, f"{text}library_folders: [{folder}]\n"))
+    assert load_config(write(tmp_path, f"{text}library_folders: [{tmp_path}]\n"))
+
+
+def test_the_example_config_says_what_the_defaults_are():
+    example, defaults = load_config(PROJECT / "config.example.yaml"), Config()
+    assert example.library_folders == [Path.home() / "Music", Path.home() / "Pictures"]
+    for name in ("photo_match", "photo_year_fallback", "photo_crop", "card_w_cm", "card_h_cm",
+                 "page", "rows", "cols", "margin_mm", "spacing_mm", "corner_radius_mm",
+                 "duplex", "qr_error_correction", "output_format", "jpg_dpi", "admin_login",
+                 "db_backend", "deck"):
+        assert getattr(example, name) == getattr(defaults, name), name
 
 
 def test_mariadb_settings(tmp_path):
@@ -131,7 +164,7 @@ def test_grid_must_fit_on_the_page(tmp_path):
     with pytest.raises(ConfigError, match="need 285 x 195 mm"):
         load_config(write(tmp_path, "cols: 3\n"))  # 3 x 85 mm + spacing + margins > 210 mm
     cfg = load_config(write(tmp_path, "cols: 3\npage: grid\n"))
-    assert cfg.page_size_mm == pytest.approx((285.0, 195.0))
+    assert cfg.new_deck_settings().page_size_mm == pytest.approx((285.0, 195.0))
 
 
 def test_base_url_with_path_and_addresses_phones_cannot_open():

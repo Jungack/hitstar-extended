@@ -3,18 +3,15 @@
 Screenshots go to .proof/player-*.png.
 """
 
-import socket
-import threading
-import time
+from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
-import uvicorn
 
-from hitstar_extended import db, library
+from hitstar_extended import db, songs
 from hitstar_extended.server import create_app
 from tests.conftest import PROJECT, make_config
-from tests.helpers import MUSIC
+from tests.helpers import cards_of, new_deck, serving
 
 playwright_api = pytest.importorskip("playwright.sync_api")
 PROOF = PROJECT / ".proof"
@@ -26,29 +23,14 @@ PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touc
 
 @pytest.fixture(scope="module")
 def site(tmp_path_factory):
-    """The player server on a free local port, with the test music scanned."""
+    """The player server on a free local port, with a committed deck of the test songs."""
     config = make_config(tmp_path_factory.mktemp("site"))
+    deck = new_deck(config, commit=True)
+    cards = cards_of(config, deck["version"]["version_id"])
     with db.opened(config) as store:
-        deck = store.create_deck("default")
-        library.scan(store, deck, [MUSIC], config)
-        cards = store.cards(deck["deck_id"])
-        kinds = {c["token"]: store.song(c["content_hash"])["kind"] for c in cards}
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(create_app(config), log_level="warning"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 20
-    while not server.started:
-        assert time.monotonic() < deadline, "server did not start"
-        time.sleep(0.05)
-    try:
-        yield {"url": f"http://127.0.0.1:{sock.getsockname()[1]}", "cards": cards,
-               "kinds": kinds}
-    finally:
-        server.should_exit = True
-        thread.join(timeout=20)
-        sock.close()
+        kinds = {c["token"]: songs.get(store, c["content_hash"])["kind"] for c in cards}
+    with serving(create_app(config)) as url:
+        yield {"url": url, "cards": cards, "kinds": kinds}
 
 
 @pytest.fixture(scope="module")
@@ -73,8 +55,8 @@ def card_titled(site, title):
 
 def spoilers(card) -> list[str]:
     words = [card["artist"], card["title"], card["album"], str(card["year"])]
-    if card["picture"]:
-        words += [card["picture"].split("/")[-1].rsplit(".", 1)[0]]
+    if card["photo_path"]:
+        words += [Path(card["photo_path"]).stem]
     return [w for w in words if w]
 
 

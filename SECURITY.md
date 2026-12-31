@@ -15,12 +15,22 @@ Only the latest release gets fixes.
 
 ## What matters most
 
-The player website (`hitstar-extended-server`) is the part that faces the internet: the
-card page, its audio and Reveal. Examples of serious problems there:
+Two parts can face the internet.
+
+The player website (`hitstar-extended serve`): the card page, its audio and Reveal.
+Examples of serious problems there:
 
 - reading songs, photos or other files that don't belong to a card;
 - finding or guessing card codes;
 - running code in the player's page.
 
-The builder (`hitstar-extended`) is a command line that the deck's owner runs on their own
-computer, with their own files. The database and `config.yaml` are meant to stay private.
+The admin page (`hitstar-extended admin`), behind a password. Examples of serious
+problems there:
+
+- getting in without the password, or guessing it faster than the login allows;
+- making a logged-in browser change something from another site's page;
+- listing, reading, playing or changing files outside the library folders;
+- running code in the admin page, for example through a song's tags or a file's name;
+- reaching the page without a password (`admin_login: false`) from the internet.
+
+The database, the password file and `config.yaml` are meant to stay private.

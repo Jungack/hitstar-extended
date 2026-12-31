@@ -16,6 +16,8 @@ import hashlib
 import io
 import json
 import math
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,7 +29,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
-from . import colours, framing, pictures
+from . import colours, framing, photos
+from .settings import Settings
 
 MM = 72 / 25.4  # PDF points per millimetre
 PRINT_DPI = 300  # pictures are scaled down to this resolution
@@ -35,6 +38,10 @@ PRINT_DPI = 300  # pictures are scaled down to this resolution
 LINE = (0.72, 0.74, 0.80)  # the front's cut line
 NUMBER = (0.25, 0.27, 0.33)  # the front's number and code
 CODE_LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford's base 32: no I, L, O or U
+
+# PDFium can't be used by two threads at once, not even for two documents (the admin
+# page previews cards while a task prints): every use of it holds this lock.
+_PDFIUM = threading.Lock()
 
 _FONT_ROOTS = ("/usr/share/fonts", "/usr/local/share/fonts", "~/.local/share/fonts", "~/.fonts")
 # TrueType fonts for letters DejaVu Sans lacks, tried in this order. (reportlab can't
@@ -58,8 +65,20 @@ def card_code(token: str) -> str:
 
 
 def card_label(card) -> str:
-    """What both sides of a card say, to put fronts and backs together again."""
+    """What both sides of a card say, to put fronts and backs together again. A card that
+    has no number yet (a draft's new card, in a preview) says so."""
+    if not card.get("token"):
+        return "No. – · new"
     return f"No. {card['card_number']} · {card_code(card['token'])}"
+
+
+@dataclass(frozen=True)
+class Press:
+    """What printing needs besides the cards: the version's settings, the address in the
+    QR codes, and the cache folder (smart cropping's models and findings)."""
+    settings: Settings
+    base_url: str
+    cache_dir: Path
 
 
 @functools.cache
@@ -73,6 +92,7 @@ def _font_file(name: str) -> Path | None:
 
 
 @functools.cache
+@functools.cache  # once: a PDF being written by another thread keeps using the same fonts
 def load_fonts() -> tuple[str, str]:
     """(regular, bold): DejaVu Sans covers accents and most alphabets; Helvetica only Latin-1."""
     regular, bold = _font_file("DejaVuSans.ttf"), _font_file("DejaVuSans-Bold.ttf")
@@ -142,15 +162,15 @@ def unprintable(text: str, font: str) -> str:
 
 # --- where the cards go ----------------------------------------------------------------
 
-def slots(config) -> list[tuple[float, float]]:
+def slots(settings: Settings) -> list[tuple[float, float]]:
     """Top-left corner of each card on a page, in mm from the page's top-left, row by row."""
-    card_w, card_h = config.card_size_mm
-    return [(config.margin_mm + col * (card_w + config.spacing_mm),
-             config.margin_mm + row * (card_h + config.spacing_mm))
-            for row in range(config.rows) for col in range(config.cols)]
+    card_w, card_h = settings.card_size_mm
+    return [(settings.margin_mm + col * (card_w + settings.spacing_mm),
+             settings.margin_mm + row * (card_h + settings.spacing_mm))
+            for row in range(settings.rows) for col in range(settings.cols)]
 
 
-def back_position(x: float, y: float, config) -> tuple[float, float]:
+def back_position(x: float, y: float, settings: Settings) -> tuple[float, float]:
     """Where the back of the card at (x, y) goes on the back page.
 
     Flipping a sheet over its long edge turns a portrait page left to right,
@@ -158,11 +178,11 @@ def back_position(x: float, y: float, config) -> tuple[float, float]:
     way round. (Like a printer's duplex setting, this refers to the page as
     it shows in the PDF.)
     """
-    page_w, page_h = config.page_size_mm
-    card_w, card_h = config.card_size_mm
-    if config.duplex == "none":
+    page_w, page_h = settings.page_size_mm
+    card_w, card_h = settings.card_size_mm
+    if settings.duplex == "none":
         return x, y
-    if (config.duplex == "long-edge") == (page_h >= page_w):
+    if (settings.duplex == "long-edge") == (page_h >= page_w):
         return page_w - x - card_w, y
     return x, page_h - y - card_h
 
@@ -214,9 +234,9 @@ def fit_text(text: str, font: str, size: float, min_size: float, width: float,
 
 # --- one card --------------------------------------------------------------------------
 
-def _card_outline(pdf, x, y, w, h, config, stroke=0, clip=False) -> None:
+def _card_outline(pdf, x, y, w, h, settings, stroke=0, clip=False) -> None:
     path = pdf.beginPath()
-    radius = config.corner_radius_mm * MM
+    radius = settings.corner_radius_mm * MM
     if radius > 0:
         path.roundRect(x, y, w, h, radius)
     else:
@@ -235,13 +255,15 @@ def _qr_modules(url: str, error_correction: str) -> list[list[bool]]:
     return code.get_matrix()
 
 
-def _draw_front(pdf, x, y, w, h, card, config, fonts) -> None:
-    """QR code, card number and code; nothing else, so nothing hints at the song."""
+def _draw_front(pdf, x, y, w, h, card, press: Press, fonts) -> None:
+    """QR code, card number and code; nothing else, so nothing hints at the song. A card
+    without a QR code yet (in a preview) shows one that leads nowhere."""
     pdf.setStrokeColorRGB(*LINE)
     pdf.setLineWidth(0.5)
-    _card_outline(pdf, x, y, w, h, config, stroke=1)
+    _card_outline(pdf, x, y, w, h, press.settings, stroke=1)
 
-    modules = _qr_modules(card_url(config.base_url, card["token"]), config.qr_error_correction)
+    token = card.get("token") or "preview-of-a-new-card"
+    modules = _qr_modules(card_url(press.base_url, token), press.settings.qr_error_correction)
     count = len(modules) + 8  # with the 4-module quiet zone on each side
     side = min(w * 0.9, h * 0.72)
     module = side / count
@@ -403,29 +425,29 @@ def _draw_answer(pdf, x, y, w, h, layout: BackLayout, card, fonts,
     return [year_line, label, *lines[2:]]
 
 
-def _draw_back(pdf, x, y, w, h, card, config, fonts, picture_folder, warnings) -> None:
-    """The picture in a mat of its colour, beside or above year, artist, title, number
+def _draw_back(pdf, x, y, w, h, card, press: Press, fonts, warnings) -> None:
+    """The photo in a mat of its colour, beside or above year, artist, title, number
     and code."""
-    picture = Path(picture_folder) / card["picture"] if card["picture"] else None
+    picture = Path(card["photo"]) if card.get("photo") else None
+    name = card.get("card_number") or "(new)"
     if picture and not picture.is_file():
-        warnings.append(f"card {card['card_number']}: picture {card['picture']} not found, "
-                        f"printed without picture")
+        warnings.append(f"card {name}: photo {picture} not found, printed without photo")
         picture = None
     layout, image, palette = back_layout(w, h), None, colours.DEFAULT
     if picture:
-        people = (framing.subjects_in(picture, config.cache_dir)
-                  if config.picture_crop == "smart" else ())
-        layout = back_layout(w, h, pictures.upright_size(picture), people)
+        people = (framing.subjects_in(picture, press.cache_dir)
+                  if press.settings.crop == "smart" else ())
+        layout = back_layout(w, h, photos.upright_size(picture), people)
         width, height = layout.picture[2:]
-        image = pictures.cropped(picture, layout.crop, (round(width / 72 * PRINT_DPI),
-                                                        round(height / 72 * PRINT_DPI)))
+        image = photos.cropped(picture, layout.crop, (round(width / 72 * PRINT_DPI),
+                                                      round(height / 72 * PRINT_DPI)))
         palette = colours.of_picture(image)
         dpi = image.width / (width / 72)
         if dpi < LOW_DPI:
-            warnings.append(f"card {card['card_number']}: picture {card['picture']} has only "
-                            f"{dpi:.0f} dpi on this card and may print blurry")
+            warnings.append(f"card {name}: photo {picture} has only {dpi:.0f} dpi on this "
+                            f"card and may print blurry")
     pdf.saveState()
-    _card_outline(pdf, x, y, w, h, config, clip=True)
+    _card_outline(pdf, x, y, w, h, press.settings, clip=True)
     pdf.setFillColorRGB(*palette.panel)
     pdf.rect(x, y, w, h, stroke=0, fill=1)
     if image:
@@ -438,86 +460,154 @@ def _draw_back(pdf, x, y, w, h, card, config, fonts, picture_folder, warnings) -
     missing = "".join(dict.fromkeys(char for text, font, _, _ in lines
                                     for char in unprintable(text, font)))
     if missing:
-        warnings.append(f"card {card['card_number']}: no installed font has {missing} "
-                        f"(see README, Printing)")
+        warnings.append(f"card {name}: no installed font has {missing} (see README, Printing)")
 
 
 # --- whole print runs ------------------------------------------------------------------
 
-def write_pdf(cards, config, picture_folder: Path, path: Path) -> dict:
-    """All cards, a page of fronts followed by the page of their backs; returns a summary."""
+Progress = Callable[[str, int, int], None]  # (step, done, total)
+
+
+def find_people(cards, press: Press, progress: Progress | None = None) -> None:
+    """With smart cropping, look for people in every photo first (cached), so that the
+    long part can report how far it is."""
+    if press.settings.crop != "smart":
+        return
+    for name in framing.missing_models(press.cache_dir):
+        framing.model_file(name, press.cache_dir)
+    paths = list(dict.fromkeys(Path(c["photo"]) for c in cards if c.get("photo")))
+    for index, path in enumerate(paths):
+        if progress:
+            progress("people", index, len(paths))
+        if path.is_file():
+            framing.find(path, press.cache_dir)
+    if progress:
+        progress("people", len(paths), len(paths))
+
+
+def write_pdf(cards, press: Press, path, progress: Progress | None = None) -> dict:
+    """All cards, a page of fronts followed by the page of their backs; returns a summary.
+    path may be a file name or a file object."""
+    settings = press.settings
     fonts = load_fonts()
-    page_w, page_h = (v * MM for v in config.page_size_mm)
-    card_w, card_h = (v * MM for v in config.card_size_mm)
-    places = slots(config)
+    page_w, page_h = (v * MM for v in settings.page_size_mm)
+    card_w, card_h = (v * MM for v in settings.card_size_mm)
+    places = slots(settings)
     warnings: list[str] = []
-    pdf = canvas.Canvas(str(path), pagesize=(page_w, page_h), invariant=True)
+    pdf = canvas.Canvas(path if not isinstance(path, Path) else str(path),
+                        pagesize=(page_w, page_h), invariant=True)
     pdf.setTitle("hitstar-extended cards")
     sheets = [cards[i:i + len(places)] for i in range(0, len(cards), len(places))]
-    for sheet in sheets:
+    for index, sheet in enumerate(sheets):
+        if progress:
+            progress("pages", index, len(sheets))
         for side in ("front", "back"):
             for card, (x, y) in zip(sheet, places, strict=False):  # the last sheet may be short
                 if side == "back":
-                    x, y = back_position(x, y, config)
+                    x, y = back_position(x, y, settings)
                 left, bottom = x * MM, page_h - y * MM - card_h
                 if side == "front":
-                    _draw_front(pdf, left, bottom, card_w, card_h, card, config, fonts)
+                    _draw_front(pdf, left, bottom, card_w, card_h, card, press, fonts)
                 else:
-                    _draw_back(pdf, left, bottom, card_w, card_h, card, config, fonts,
-                               picture_folder, warnings)
+                    _draw_back(pdf, left, bottom, card_w, card_h, card, press, fonts, warnings)
             pdf.showPage()
     pdf.save()
+    if progress:
+        progress("pages", len(sheets), len(sheets))
     return {"pages": 2 * len(sheets), "warnings": warnings}
 
 
-def write_jpgs(pdf_path: Path, folder: Path, dpi: int) -> list[Path]:
+def write_jpgs(pdf_path: Path, folder: Path, dpi: int,
+               progress: Progress | None = None) -> list[Path]:
     """Every PDF page as page-NN-front.jpg / page-NN-back.jpg, exactly as the PDF looks."""
     written = []
-    document = pypdfium2.PdfDocument(str(pdf_path))
+    with _PDFIUM:
+        document = pypdfium2.PdfDocument(str(pdf_path))
+        count = len(document)
     try:
-        for index in range(len(document)):
-            image = document[index].render(scale=dpi / 72).to_pil().convert("RGB")
+        for index in range(count):
+            if progress:
+                progress("jpg", index, count)
+            with _PDFIUM:  # page by page, so that previews needn't wait for all pages
+                image = _render(document, index, dpi)
             path = folder / f"page-{index + 1:02d}-{'front' if index % 2 == 0 else 'back'}.jpg"
             image.save(path, "JPEG", quality=92, dpi=(dpi, dpi))
             written.append(path)
+        if progress:
+            progress("jpg", count, count)
     finally:
-        document.close()
+        with _PDFIUM:
+            document.close()
     return written
 
 
-def render(cards, config, picture_folder: Path, folder: Path, output_format: str,
-           about: dict) -> dict:
-    """Write a print run into folder: cards.pdf and/or JPG pages, and manifest.json."""
+def _render(document, index: int, dpi: float):
+    """A page of a PDF as an RGB image; PDFium's objects are closed here, under the lock,
+    not later by the garbage collector in another thread."""
+    page = document[index]
+    try:
+        bitmap = page.render(scale=dpi / 72)
+        try:
+            return bitmap.to_pil().convert("RGB")
+        finally:
+            bitmap.close()
+    finally:
+        page.close()
+
+
+def render(cards, press: Press, folder: Path, about: dict,
+           progress: Progress | None = None) -> dict:
+    """Write a print run into folder: cards.pdf and/or JPG pages (as the settings say),
+    and manifest.json. What was in the folder before goes."""
+    settings = press.settings
     folder.mkdir(parents=True, exist_ok=True)
     for old in [*folder.glob("page-*.jpg"), folder / "cards.pdf", folder / "manifest.json"]:
         old.unlink(missing_ok=True)
+    find_people(cards, press, progress)
     pdf_path = folder / "cards.pdf"
-    result = write_pdf(cards, config, picture_folder, pdf_path)
+    result = write_pdf(cards, press, pdf_path, progress)
     result["folder"] = folder
-    if output_format in ("jpg", "both"):
-        result["jpgs"] = write_jpgs(pdf_path, folder, config.jpg_dpi)
-    if output_format == "jpg":
+    if settings.output_format in ("jpg", "both"):
+        result["jpgs"] = write_jpgs(pdf_path, folder, settings.jpg_dpi, progress)
+    if settings.output_format == "jpg":
         pdf_path.unlink()
     else:
         result["pdf"] = pdf_path
     manifest = {**about, "cards": [card["card_number"] for card in cards],
-                "card_size_cm": [config.card_w_cm, config.card_h_cm], "page": config.page,
-                "rows": config.rows, "cols": config.cols, "duplex": config.duplex,
-                "picture_crop": config.picture_crop, "base_url": config.base_url}
+                "card_size_cm": [settings.card_w_cm, settings.card_h_cm],
+                "page": settings.page, "rows": settings.rows, "cols": settings.cols,
+                "duplex": settings.duplex, "crop": settings.crop, "base_url": press.base_url}
     write_manifest(folder, manifest)
     return result
 
 
 def write_manifest(folder: Path, manifest: dict) -> None:
-    """manifest.json: what a print run holds (deck, source, card numbers, layout)."""
+    """manifest.json: what a print run holds (deck, version, card numbers, layout)."""
     text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
     (folder / "manifest.json").write_text(text, encoding="utf-8")
 
 
-def update_manifest(folder: Path, **changes) -> bool:
-    """Change some values of a print run's manifest.json; False when there is none."""
-    path = folder / "manifest.json"
-    if not path.is_file():
-        return False
-    write_manifest(folder, {**json.loads(path.read_text(encoding="utf-8")), **changes})
-    return True
+def preview(card: dict, press: Press, dpi: int = 150) -> tuple[bytes, bytes]:
+    """PNG images of one card's two sides, as it prints."""
+    settings = press.settings
+    w, h = (v * MM for v in settings.card_size_mm)
+    data = io.BytesIO()
+    fonts = load_fonts()
+    pdf = canvas.Canvas(data, pagesize=(w, h), invariant=True)
+    _draw_front(pdf, 0, 0, w, h, card, press, fonts)
+    pdf.showPage()
+    _draw_back(pdf, 0, 0, w, h, card, press, fonts, [])
+    pdf.showPage()
+    pdf.save()
+    with _PDFIUM:
+        document = pypdfium2.PdfDocument(data.getvalue())
+        try:
+            sides = [_render(document, index, dpi) for index in range(2)]
+        finally:
+            document.close()
+    images = []
+    for side in sides:
+        out = io.BytesIO()
+        side.save(out, "PNG")
+        images.append(out.getvalue())
+    return images[0], images[1]

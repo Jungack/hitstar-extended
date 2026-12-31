@@ -1,32 +1,33 @@
+"""The player website: what a phone gets behind each card's QR code."""
+
 import base64
 import io
 import shutil
+from pathlib import Path
 
 import mutagen
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from hitstar_extended import audio, db, library
+from hitstar_extended import audio, db, decks, songs
+from hitstar_extended.files import Library
 from hitstar_extended.server import create_app
 from tests import helpers
-from tests.helpers import MUSIC, MUSIC_LATER
-
-
-def scan(config, folders=(MUSIC,)):
-    with db.opened(config) as store:
-        deck = store.deck("default") or store.create_deck("default")
-        library.scan(store, deck, list(folders), config)
-        return store.cards(deck["deck_id"])
 
 
 @pytest.fixture
-def cards(config):
-    return scan(config)
+def deck(config):
+    return helpers.new_deck(config, commit=True)
 
 
 @pytest.fixture
-def client(config, cards):
+def cards(config, deck):
+    return helpers.cards_of(config, deck["version"]["version_id"])
+
+
+@pytest.fixture
+def client(config, deck):
     return TestClient(create_app(config))
 
 
@@ -36,12 +37,13 @@ def card_titled(cards, title):
 
 def spoilers(card) -> list[str]:
     words = [card["artist"], card["title"], card["album"], str(card["year"])]
-    if card["picture"]:
-        words += [card["picture"], card["picture"].split("/")[-1]]
+    if card["photo_path"]:
+        words += [card["photo_path"], Path(card["photo_path"]).name]
     return [w for w in words if w]
 
 
 def test_page_shows_the_number_and_nothing_about_the_song(client, cards):
+    assert len(cards) == helpers.GOOD_SONGS
     for card in cards:
         response = client.get(f"/c/{card['token']}")
         assert response.status_code == 200
@@ -56,14 +58,15 @@ def test_unknown_cards_and_other_routes_are_404(client, cards):
     token = cards[0]["token"]
     for path in ("/c/unknown-token-1234567890", "/c/short", "/c/../etc/passwd",
                  "/c/unknown-token-1234567890/audio", f"/c/{token}/picture",
-                 "/docs", "/openapi.json", "/redoc", "/", "/audio/" + token):
+                 "/docs", "/openapi.json", "/redoc", "/", "/audio/" + token,
+                 "/admin/", "/admin/api/session", "/admin/static/app.js"):
         assert client.get(path).status_code == 404, path
     assert client.post("/c/unknown-token-1234567890/reveal").status_code == 404
     assert client.get(f"/c/{token}/reveal").status_code == 405
 
 
-def test_reveal_gives_the_answer_and_the_picture_inline(client, cards):
-    """Lead 10: there is no picture URL; the picture only comes with the answer."""
+def test_reveal_gives_the_answer_and_the_photo_inline(client, cards):
+    """There is no photo URL: the photo only comes with the answer."""
     card = card_titled(cards, "Y2K Sunrise")
     response = client.post(f"/c/{card['token']}/reveal")
     assert response.status_code == 200
@@ -77,9 +80,11 @@ def test_reveal_gives_the_answer_and_the_picture_inline(client, cards):
         assert max(shown.size) <= 1200 and not shown.getexif()
 
 
-def test_card_without_picture_reveals_without_one(client, cards):
-    card = card_titled(cards, "Stille Straßen")  # 1994 has no picture folder
-    assert client.post(f"/c/{card['token']}/reveal").json()["picture"] is None
+def test_a_card_without_photo_reveals_without_one(config, deck):
+    other = helpers.new_deck(config, name="No photos", photos=(), commit=True)
+    card = helpers.cards_of(config, other["version"]["version_id"])[0]
+    answer = TestClient(create_app(config)).post(f"/c/{card['token']}/reveal").json()
+    assert answer["picture"] is None and answer["title"] == card["title"]
 
 
 @pytest.mark.parametrize("title", ["Pixel Heart", "Les Néons de Minuit", "Boulevard Binaire",
@@ -87,15 +92,14 @@ def test_card_without_picture_reveals_without_one(client, cards):
 def test_audio_is_the_tag_free_song(client, cards, config, title):
     card = card_titled(cards, title)
     with db.opened(config) as store:
-        song = store.song(card["content_hash"])
+        song = songs.get(store, card["content_hash"])
     response = client.get(f"/c/{card['token']}/audio")
     assert response.status_code == 200
     served = audio.SERVED_AS[song["kind"]]  # Ogg is converted to M4A
     assert response.headers["content-type"] == audio.MEDIA_TYPES[served]
     assert response.headers["accept-ranges"] == "bytes"
     if served == song["kind"]:
-        file = library.song_files(song["path"], config.music_folders)[0]
-        clean, _ = audio.parse(file.read_bytes(), song["kind"])
+        clean, _ = audio.parse(Path(song["path"]).read_bytes(), song["kind"])
         assert response.content == clean
     played = mutagen.File(io.BytesIO(response.content))
     assert audio.kind_of(played) == served and not played.tags
@@ -120,50 +124,50 @@ def test_audio_supports_range_and_head_requests(client, cards):
     assert int(head.headers["content-length"]) == len(whole)
 
 
-def test_printed_versions_keep_playing_after_the_draft_changes(client, cards, config):
-    """Lead 3: the server only looked at the draft."""
-    committed, never = cards[0], cards[1]
+def test_every_committed_version_keeps_playing_and_drafts_never_play(config, deck, cards,
+                                                                       client, library):
+    removed, repinned = card_titled(cards, "Pixel Heart"), card_titled(cards, "Chrome Horizon")
     with db.opened(config) as store:
-        deck = store.deck("default")
-        store.set_deleted(never["card_id"], True)
-        store.commit_version(deck["deck_id"])
-        store.set_deleted(committed["card_id"], True)
-    for path in ("", "/audio"):
-        assert client.get(f"/c/{committed['token']}{path}").status_code == 200
-        assert client.get(f"/c/{never['token']}{path}").status_code == 404
-    assert client.post(f"/c/{committed['token']}/reveal").json()["title"] == committed["title"]
+        draft = decks.new_draft(store, config, decks.deck(store, deck["deck"]["deck_id"]))
+    decks.add_files(config, draft["version_id"], "music", [library / "music-later"])
+    with db.opened(config) as store:
+        draft = decks.version(store, draft["version_id"])
+        decks.remove_cards(store, draft, [removed["card_id"]])
+        other = next(p for p in decks.photo_rows(store, draft["version_id"])
+                     if p["photo_id"] != repinned["photo_id"])
+        decks.set_photo(store, draft, repinned["card_id"], other["photo_id"])
+        new = [c for c in decks.card_rows(store, draft["version_id"]) if c["token"] is None]
+    assert len(new) == 3  # the draft's new cards have no QR code yet
+    assert client.post(f"/c/{removed['token']}/reveal").json()["title"] == "Pixel Heart"
+    shown = client.post(f"/c/{repinned['token']}/reveal").json()["picture"]
+
+    with db.opened(config) as store:
+        decks.commit(store, config, decks.version(store, draft["version_id"]))
+    # v1's removed card still plays as v1 has it, v2's change shows, v2's new cards play.
+    assert client.get(f"/c/{removed['token']}/audio").status_code == 200
+    assert client.post(f"/c/{repinned['token']}/reveal").json()["picture"] != shown
+    for card in helpers.cards_of(config, draft["version_id"]):
+        assert client.get(f"/c/{card['token']}").status_code == 200
 
 
-def test_the_player_follows_moved_files(config, tmp_path):
-    library_folder = helpers.copy_tree(MUSIC / "Hollow Pines", tmp_path / "old")
-    card = scan(config, [library_folder])[0]
-    library_folder.rename(tmp_path / "new")
+def test_the_player_follows_relinked_song_files(config, deck, cards, library):
+    card = card_titled(cards, "Pixel Heart")
+    old = Path(card["song_path"])
+    moved = library / "music" / "Moved" / old.name
+    moved.parent.mkdir()
+    old.rename(moved)
     client = TestClient(create_app(config))
-    assert client.get(f"/c/{card['token']}/audio").status_code == 404  # until the next scan
-    scan(config, [tmp_path / "new"])
+    assert client.get(f"/c/{card['token']}/audio").status_code == 404
+    found = songs.relink(config, Library(config.library_folders), [library / "music"],
+                         {card["content_hash"]})
+    assert found == [(str(old), str(moved))]
     assert client.get(f"/c/{card['token']}/audio").status_code == 200
 
 
-def test_the_music_folder_can_move_like_the_pictures_folder(config, tmp_path):
-    """Copy the music to another computer, next to other music, and only change
-    music_folders there: every card plays without a scan."""
-    home = helpers.copy_tree(MUSIC, tmp_path / "home" / "music")
-    config.music_folders = [home]
-    cards = scan(config, [home])
-    server = helpers.copy_tree(home, tmp_path / "server" / "music")
-    helpers.copy_tree(MUSIC_LATER, server)  # other music in the same folders
-    shutil.rmtree(home)
-    shutil.rmtree(config.cache_dir / "audio", ignore_errors=True)  # no converted copies
-    config.music_folders = [tmp_path / "elsewhere", server]
-    client = TestClient(create_app(config))
-    for card in cards:
-        assert client.get(f"/c/{card['token']}/audio").status_code == 200, card["title"]
-
-
-def test_a_file_with_other_audio_is_not_played(config, tmp_path):
-    path = helpers.copy(helpers.MP3, tmp_path / "lib")
-    card = scan(config, [tmp_path / "lib"])[0]
-    path.write_bytes(helpers.mp3_frames()[:20000])  # same file name, different audio
+def test_a_file_with_other_audio_is_not_played(config, deck, cards):
+    card = card_titled(cards, "Pixel Heart")
+    Path(card["song_path"]).write_bytes(helpers.mp3_frames()[:20000])  # other audio
+    shutil.rmtree(config.cache_dir / "audio", ignore_errors=True)
     response = TestClient(create_app(config)).get(f"/c/{card['token']}/audio")
     assert response.status_code == 404
     assert not list((config.cache_dir / "audio").glob("*"))

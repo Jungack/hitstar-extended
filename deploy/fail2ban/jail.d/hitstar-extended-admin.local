@@ -1,0 +1,16 @@
+# fail2ban jail for the admin page of hitstar-extended: an address that types a wrong
+# password 5 times in 10 minutes can't reach the web server for an hour.
+# Copy this file to /etc/fail2ban/jail.d/ (see README, "Protecting the admin page").
+
+[hitstar-extended-admin]
+enabled = true
+filter = hitstar-extended-admin
+backend = systemd
+port = http,https
+banaction = nftables-multiport
+maxretry = 5
+findtime = 10m
+bantime = 1h
+# Addresses that are never banned. Add your home network and VPN, for example
+# 192.168.1.0/24, so that a mistyped password can't lock you out.
+ignoreip = 127.0.0.1/8 ::1

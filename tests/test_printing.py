@@ -1,11 +1,9 @@
-import dataclasses
-
 import pypdfium2
 import pytest
 from PIL import Image
 
 from hitstar_extended import colours, printing
-from tests.conftest import make_config
+from hitstar_extended.settings import Settings
 from tests.helpers import PICTURES
 
 MM = printing.MM
@@ -14,21 +12,30 @@ LONG_TITLE = ("The Unreasonably Long Title of a Song That Never Seems to End "
               "(Extended Radio Edit)")
 
 
-def fake_cards(count, **fields):
+def make_press(tmp_path, **settings) -> printing.Press:
+    return printing.Press(Settings(**settings).validate(), "https://cards.home.arpa",
+                          tmp_path / "cache")
+
+
+def photo(name):
+    return str(PICTURES / name) if name else None
+
+
+def fake_cards(count, picture="2000/DSC00042.jpg", **fields):
     cards = []
     for number in range(1, count + 1):
         card = {"card_number": number, "token": f"token-{number:04d}-abcdefghijkl",
                 "year": 2000, "artist": f"Artist {number}", "title": f"Title {number}",
-                "picture": "2000/DSC00042.jpg"}
+                "photo": photo(picture)}
         card.update(fields)
         cards.append(card)
     return cards
 
 
-def write(tmp_path, cards, config=None, name="cards.pdf"):
-    config = config or make_config(tmp_path)
+def write(tmp_path, cards, press=None, name="cards.pdf"):
+    press = press or make_press(tmp_path)
     path = tmp_path / name
-    result = printing.write_pdf(cards, config, PICTURES, path)
+    result = printing.write_pdf(cards, press, path)
     return path, result
 
 
@@ -66,8 +73,7 @@ def ink_box(image, threshold=250):
 # --- layout ----------------------------------------------------------------------------
 
 def test_slots_follow_margins_and_spacing(tmp_path):
-    config = make_config(tmp_path)
-    assert printing.slots(config) == [(10, 10), (100, 10), (10, 70), (100, 70),
+    assert printing.slots(Settings()) == [(10, 10), (100, 10), (10, 70), (100, 70),
                                       (10, 130), (100, 130)]
 
 
@@ -82,17 +88,16 @@ def test_back_lands_behind_its_front(tmp_path, page, duplex, expected):
     settings = {"page": page, "duplex": duplex}
     if page == "grid":
         settings.update(margin_mm=0, spacing_mm=0)
-    config = make_config(tmp_path, **settings)
-    x, y = printing.slots(config)[0]
-    assert printing.back_position(x, y, config) == pytest.approx(expected)
+    layout = Settings(**settings)
+    x, y = printing.slots(layout)[0]
+    assert printing.back_position(x, y, layout) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("page, back_corner", [("A4", "top right"), ("grid", "bottom left")])
 def test_rendered_back_is_where_the_flip_puts_it(tmp_path, page, back_corner):
     settings = {"page": page} if page == "A4" else {"page": "grid", "margin_mm": 0,
                                                     "spacing_mm": 0}
-    config = make_config(tmp_path, **settings)
-    path, _ = write(tmp_path, fake_cards(1), config)
+    path, _ = write(tmp_path, fake_cards(1), make_press(tmp_path, **settings))
     front, back = pages(path)
     left, top, _, _ = ink_box(back)
     width, height = back.size
@@ -103,8 +108,8 @@ def test_rendered_back_is_where_the_flip_puts_it(tmp_path, page, back_corner):
 
 
 def test_pages_and_cards_have_the_exact_size(tmp_path):
-    config = make_config(tmp_path, page="grid", margin_mm=0, spacing_mm=0)
-    path, result = write(tmp_path, fake_cards(7), config)
+    press = make_press(tmp_path, page="grid", margin_mm=0, spacing_mm=0)
+    path, result = write(tmp_path, fake_cards(7), press)
     assert result["pages"] == 4
     assert page_size_mm(path) == (170.0, 165.0)
     a4, _ = write(tmp_path, fake_cards(1), name="a4.pdf")
@@ -139,11 +144,11 @@ SHAPES = ["2000/DSC00042.jpg", "2000/IMG_2041.jpg", "2000/Screenshot 2000-07-14.
 
 @pytest.mark.parametrize("w, h", SIZES)
 def test_every_card_size_has_room_for_the_answer(tmp_path, w, h):
-    config = make_config(tmp_path, card_w_cm=w, card_h_cm=h, rows=2, cols=2, page="grid")
+    press = make_press(tmp_path, card_w_cm=w, card_h_cm=h, rows=2, cols=2, page="grid")
     cards = fake_cards(4, title=LONG_TITLE)
     for card, picture in zip(cards, SHAPES, strict=True):
-        card["picture"] = picture
-    path, result = write(tmp_path, cards, config)
+        card["photo"] = photo(picture)
+    path, result = write(tmp_path, cards, press)
     assert result["warnings"] == []
     assert "…" not in texts(path)[1]
     # The text never covers a picture.
@@ -215,17 +220,18 @@ def test_backs_take_the_colour_of_their_picture_and_fronts_stay_alike(tmp_path):
     (folder / "2000").mkdir(parents=True)
     Image.new("RGB", (1200, 900), (40, 90, 200)).save(folder / "2000" / "blue.jpg")
     Image.new("RGB", (1200, 900), (200, 40, 40)).save(folder / "2000" / "red.jpg")
-    config = make_config(tmp_path, page="grid", rows=1, cols=2, margin_mm=0, spacing_mm=0,
-                         duplex="none", corner_radius_mm=0)
+    press = make_press(tmp_path, page="grid", rows=1, cols=2, margin_mm=0, spacing_mm=0,
+                       duplex="none", corner_radius_mm=0)
     cards = fake_cards(2)
-    cards[0]["picture"], cards[1]["picture"] = "2000/blue.jpg", "2000/red.jpg"
-    printing.write_pdf(cards, config, folder, tmp_path / "colours.pdf")
+    cards[0]["photo"], cards[1]["photo"] = str(folder / "2000/blue.jpg"), \
+        str(folder / "2000/red.jpg")
+    printing.write_pdf(cards, press, tmp_path / "colours.pdf")
     front, back = pages(tmp_path / "colours.pdf", mode="RGB")
     middle = round(27.5 / 25.4 * 100)
     blue, red = (back.getpixel((round(x / 25.4 * 100), middle)) for x in (1, 86))  # the mats
     assert blue[2] > blue[0] + 30 and red[0] > red[2] + 30
-    plain = [dict(card, picture=None) for card in cards]
-    printing.write_pdf(plain, config, folder, tmp_path / "plain.pdf")
+    plain = [dict(card, photo=None) for card in cards]
+    printing.write_pdf(plain, press, tmp_path / "plain.pdf")
     assert front.tobytes() == pages(tmp_path / "plain.pdf", mode="RGB")[0].tobytes()
 
 
@@ -233,10 +239,10 @@ def test_small_pictures_are_reported(tmp_path):
     folder = tmp_path / "pictures"
     (folder / "2000").mkdir(parents=True)
     Image.new("RGB", (240, 180), "gray").save(folder / "2000" / "tiny.jpg")
-    result = printing.write_pdf(fake_cards(1, picture="2000/tiny.jpg"), make_config(tmp_path),
-                                folder, tmp_path / "cards.pdf")
+    cards = fake_cards(1, photo=str(folder / "2000/tiny.jpg"))
+    result = printing.write_pdf(cards, make_press(tmp_path), tmp_path / "cards.pdf")
     assert len(result["warnings"]) == 1
-    assert result["warnings"][0].startswith("card 1: picture 2000/tiny.jpg has only ")
+    assert result["warnings"][0].startswith(f"card 1: photo {folder}/2000/tiny.jpg has only ")
     assert result["warnings"][0].endswith(" dpi on this card and may print blurry")
 
 
@@ -278,11 +284,11 @@ def test_letters_no_installed_font_has_are_reported(tmp_path):
 
 
 def test_qr_code_holds_the_card_url(tmp_path):
-    config = make_config(tmp_path)
+    press = make_press(tmp_path)
     card = fake_cards(1)[0]
-    path, _ = write(tmp_path, [card], config)
+    path, _ = write(tmp_path, [card], press)
     front = pages(path, dpi=600)[0]
-    modules = printing._qr_modules(printing.card_url(config.base_url, card["token"]), "M")
+    modules = printing._qr_modules(printing.card_url(press.base_url, card["token"]), "M")
     left, top, right, bottom = front.point(lambda v: 255 if v < 40 else 0).getbbox()
     size = (right - left) / len(modules)
     assert (bottom - top) / len(modules) == pytest.approx(size, rel=0.01)
@@ -295,10 +301,10 @@ def test_qr_code_holds_the_card_url(tmp_path):
 
 def test_back_text_is_opaque(tmp_path):
     """The answer's text prints at full strength (Qwen's was see-through)."""
-    config = dataclasses.replace(make_config(tmp_path), corner_radius_mm=0)
-    path, _ = write(tmp_path, fake_cards(1, picture=None), config)
+    press = make_press(tmp_path, corner_radius_mm=0)
+    path, _ = write(tmp_path, fake_cards(1, picture=None), press)
     back = pages(path, dpi=300, mode="RGB")[1]
-    x, y = printing.back_position(10, 10, config)
+    x, y = printing.back_position(10, 10, press.settings)
     card = back.crop(tuple(round(v / 25.4 * 300) for v in (x + 1, y + 1, x + 84, y + 54)))
     brightest = max((colour for _, colour in card.getcolors(1 << 24)), key=sum)
     artist = tuple(round(channel * 255) for channel in colours.DEFAULT.artist)
@@ -320,23 +326,24 @@ def test_pictures_are_embedded_at_print_resolution(tmp_path):
 
 def test_missing_picture_prints_without_picture_and_warns(tmp_path):
     path, result = write(tmp_path, fake_cards(1, picture="2000/gone.jpg"))
-    assert result["warnings"] == [("card 1: picture 2000/gone.jpg not found, "
-                                   "printed without picture")]
+    assert result["warnings"] == [(f"card 1: photo {PICTURES}/2000/gone.jpg not found, "
+                                   f"printed without photo")]
     assert "2000" in texts(path)[1]
 
 
 def test_render_writes_pdf_jpgs_and_manifest(tmp_path):
-    config = make_config(tmp_path, jpg_dpi=100)
     folder = tmp_path / "out"
     (folder).mkdir()
     (folder / "page-09-back.jpg").write_bytes(b"old")  # from an earlier, longer run
-    result = printing.render(fake_cards(7), config, PICTURES, folder, "both", {"deck": "d"})
+    result = printing.render(fake_cards(7), make_press(tmp_path, jpg_dpi=100), folder,
+                             {"deck": "d"})
     names = sorted(p.name for p in folder.iterdir())
     assert names == ["cards.pdf", "manifest.json", "page-01-front.jpg", "page-02-back.jpg",
                      "page-03-front.jpg", "page-04-back.jpg"]
     with Image.open(result["jpgs"][0]) as jpg:
         assert jpg.size == pytest.approx((210 / 25.4 * 100, 297 / 25.4 * 100), abs=1)
-    printing.render(fake_cards(1), config, PICTURES, folder, "jpg", {"deck": "d"})
+    printing.render(fake_cards(1), make_press(tmp_path, jpg_dpi=100, output_format="jpg"),
+                    folder, {"deck": "d"})
     assert sorted(p.name for p in folder.iterdir()) == \
         ["manifest.json", "page-01-front.jpg", "page-02-back.jpg"]
 
@@ -349,8 +356,7 @@ def test_same_cards_give_the_same_pdf(tmp_path):
 
 
 def test_square_corners(tmp_path):
-    config = dataclasses.replace(make_config(tmp_path), corner_radius_mm=0)
-    path, _ = write(tmp_path, fake_cards(1), config)
+    path, _ = write(tmp_path, fake_cards(1), make_press(tmp_path, corner_radius_mm=0))
     corner = [pages(path, dpi=254)[0].getpixel((100 + dx, 100 + dy))
               for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
     assert min(corner) < 200  # the cut line has a corner at 10 mm, 10 mm

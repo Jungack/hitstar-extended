@@ -3,8 +3,11 @@
 Public routes, all under the card's secret token:
     GET  /c/{token}         the player page (shows nothing about the song)
     GET  /c/{token}/audio   the song without tags, Ogg as M4A (HEAD and Range work)
-    POST /c/{token}/reveal  year, artist, title and the picture as a data URL
-Everything else answers 404; the builder has no web routes.
+    POST /c/{token}/reveal  year, artist, title and the photo as a data URL
+Everything else answers 404. A card plays when a committed version of its deck has it,
+so the printed cards of every version keep working; Reveal shows the card as the newest
+of those versions has it. The admin page is another program (admin.py): this one only
+reads the database and the files.
 """
 
 import argparse
@@ -16,7 +19,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import audio, db, library, pictures
+from . import audio, db, photos
 from .config import load_config
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
@@ -37,6 +40,21 @@ HEADERS = {
 log = logging.getLogger("hitstar_extended.server")
 
 
+def playable_card(store, token: str) -> dict | None:
+    """The card behind a QR code with its song file, as the newest committed version that
+    has it shows it; None when no committed version has it."""
+    card = store.one("SELECT c.card_id, c.card_number, c.content_hash, s.path, s.kind "
+                     "FROM cards c JOIN songs s ON s.content_hash = c.content_hash "
+                     "WHERE c.token = ?", (token,))
+    if card is None:
+        return None
+    shown = store.one("SELECT vc.year, vc.artist, vc.title, p.path AS photo FROM version_cards "
+                      "vc JOIN versions v ON v.version_id = vc.version_id LEFT JOIN photos p "
+                      "ON p.photo_id = vc.photo_id WHERE vc.card_id = ? AND v.status = "
+                      "'committed' ORDER BY v.number DESC LIMIT 1", (card["card_id"],))
+    return {**card, **shown} if shown else None
+
+
 def create_app(config) -> FastAPI:
     with db.opened(config):  # create or check the database before the first request
         pass
@@ -46,7 +64,7 @@ def create_app(config) -> FastAPI:
         if not TOKEN_RE.fullmatch(token):
             return None
         with db.opened(config) as store:
-            return store.playable_card(token)
+            return playable_card(store, token)
 
     def not_found(message: str = "no such card") -> JSONResponse:
         return JSONResponse({"error": message}, status_code=404, headers=HEADERS)
@@ -65,11 +83,11 @@ def create_app(config) -> FastAPI:
         if card is None:
             return not_found()
         try:
-            path = audio.player_file(library.song_files(card["path"], config.music_folders),
-                                     card["kind"], card["content_hash"], config.cache_dir)
+            path = audio.player_file([Path(card["path"])], card["kind"], card["content_hash"],
+                                     config.cache_dir)
         except (OSError, audio.AudioError) as exc:
             log.warning("card %s can't play: %s", card["card_number"], exc)
-            return not_found("the song file is not in the music folders")
+            return not_found("the song file is missing")
         return FileResponse(path, media_type=audio.MEDIA_TYPES[path.suffix[1:]],
                             headers={"Cache-Control": "private, max-age=86400"})
 
@@ -79,30 +97,33 @@ def create_app(config) -> FastAPI:
         if card is None:
             return not_found()
         picture = None
-        if card["picture"]:
-            folder = Path(card["picture_folder"] or config.pictures_folder).resolve()
-            path = (folder / card["picture"]).resolve()
+        if card["photo"]:
             try:
-                if path.is_relative_to(folder):
-                    data = base64.b64encode(pictures.display_jpeg(path)).decode("ascii")
-                    picture = f"data:image/jpeg;base64,{data}"
+                data = base64.b64encode(photos.display_jpeg(Path(card["photo"]))).decode("ascii")
+                picture = f"data:image/jpeg;base64,{data}"
             except OSError as exc:
-                log.warning("card %s shows no picture: %s", card["card_number"], exc)
+                log.warning("card %s shows no photo: %s", card["card_number"], exc)
         return JSONResponse({"year": card["year"], "artist": card["artist"],
                              "title": card["title"], "picture": picture}, headers=HEADERS)
 
     return app
 
 
-def main() -> None:
+def serve(config, host: str, port: int) -> None:
     import uvicorn
 
-    parser = argparse.ArgumentParser(prog="hitstar-extended-server", description="hitstar-extended: the player website")
+    uvicorn.run(create_app(config), host=host, port=port)
+
+
+def main() -> None:
+    """hitstar-extended-server: the player, as in version 1 ('hitstar-extended serve')."""
+    parser = argparse.ArgumentParser(prog="hitstar-extended-server",
+                                     description="hitstar-extended: the player website")
     parser.add_argument("--config", default="config.yaml", help="config file (config.yaml)")
     parser.add_argument("--host", default="0.0.0.0", help="address to listen on (0.0.0.0)")
     parser.add_argument("--port", type=int, default=8000, help="port (8000)")
     args = parser.parse_args()
-    uvicorn.run(create_app(load_config(args.config)), host=args.host, port=args.port)
+    serve(load_config(args.config), args.host, args.port)
 
 
 if __name__ == "__main__":

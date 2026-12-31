@@ -10,7 +10,7 @@ import pytest
 
 from hitstar_extended import db, framing
 from hitstar_extended.config import Config
-from tests.helpers import MUSIC, PICTURES
+from tests.helpers import TEST_DATA, writable_copy
 
 PROJECT = Path(__file__).resolve().parents[1]
 # Playwright's browser lives in the project (installed with
@@ -21,14 +21,20 @@ MARIADB = PROJECT / ".tools" / "mariadb"
 MODELS = PROJECT / ".tools" / "cache"  # smart cropping's model files go into models/ here
 
 
-def make_config(tmp_path, **settings) -> Config:
-    """An SQLite config on the test data, for tests that need no MariaDB run."""
-    values = {"music_folders": [MUSIC], "pictures_folder": PICTURES,
-              "db_path": tmp_path / "cards.db", "base_url": "https://cards.home.arpa"}
+def make_config(tmp_path, library=TEST_DATA, **settings) -> Config:
+    """An SQLite config whose library is the (read-only) test data, or another folder."""
+    values = {"library_folders": [Path(library)], "db_path": tmp_path / "cards.db",
+              "output_dir": tmp_path / "output", "base_url": "https://cards.home.arpa"}
     values.update(settings)
     config = Config(**values)
     config.validate()
     return config
+
+
+@pytest.fixture
+def library(tmp_path) -> Path:
+    """A writable copy of the test data: music/, music-later/ and pictures/."""
+    return writable_copy(TEST_DATA, tmp_path / "library")
 
 
 @pytest.fixture(scope="session")
@@ -47,7 +53,7 @@ def people_models() -> Path:
 def people_cache(tmp_path, people_models) -> Path:
     """An empty cache folder that has the models."""
     cache = tmp_path / "cache"
-    cache.mkdir()
+    cache.mkdir(exist_ok=True)
     (cache / "models").symlink_to(people_models, target_is_directory=True)
     return cache
 
@@ -110,18 +116,25 @@ def _mariadb(socket, sql):
         conn.close()
 
 
+def use_mariadb(request, config) -> Config:
+    """Point config at a fresh MariaDB database, dropped after the test."""
+    socket = request.getfixturevalue("mariadb_socket")
+    name = "test_" + uuid.uuid4().hex[:16]
+    _mariadb(socket, f"CREATE DATABASE {name} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
+    request.addfinalizer(lambda: _mariadb(socket, f"DROP DATABASE {name}"))
+    config.db_backend, config.db_socket = "mariadb", socket
+    config.db_user, config.db_name = "root", name
+    config.validate()
+    return config
+
+
 @pytest.fixture(params=["sqlite", "mariadb"])
-def config(request, tmp_path) -> Config:
-    """The test-data config, once with SQLite and once with a fresh MariaDB database."""
-    config = make_config(tmp_path)
+def config(request, tmp_path, library) -> Config:
+    """A config on a writable copy of the test data, once with SQLite and once with a fresh
+    MariaDB database."""
+    config = make_config(tmp_path, library)
     if request.param == "mariadb":
-        socket = request.getfixturevalue("mariadb_socket")
-        name = "test_" + uuid.uuid4().hex[:16]
-        _mariadb(socket, f"CREATE DATABASE {name} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
-        request.addfinalizer(lambda: _mariadb(socket, f"DROP DATABASE {name}"))
-        config.db_backend, config.db_socket = "mariadb", socket
-        config.db_user, config.db_name = "root", name
-        config.validate()
+        use_mariadb(request, config)
     return config
 
 

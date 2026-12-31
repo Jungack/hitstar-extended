@@ -1,6 +1,6 @@
 [project]
 name = "hitstar-extended"
-version = "1.1.1"
+version = "2.0.0"
 description = "A music timeline card game made from your own songs and photos: printed cards with QR codes, and a player website for phones"
 readme = "README.md"
 license = "MIT"
@@ -35,7 +35,7 @@ dependencies = [
 ]
 
 [project.scripts]
-hitstar-extended = "hitstar_extended.builder:main"
+hitstar-extended = "hitstar_extended.cli:main"
 hitstar-extended-server = "hitstar_extended.server:main"
 
 [dependency-groups]

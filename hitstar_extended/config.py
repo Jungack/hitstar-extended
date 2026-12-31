@@ -10,15 +10,18 @@ from urllib.parse import urlsplit
 
 import yaml
 
-ENV_PREFIX = "HITSTAR_EXTENDED_"
+from . import settings as card_settings
+from .errors import UserError
 
-PAGE_SIZES_MM = {"A4": (210.0, 297.0), "Letter": (215.9, 279.4)}
-DUPLEX_MODES = ("long-edge", "short-edge", "none")
-QR_ERROR_CORRECTIONS = ("M", "H")
-OUTPUT_FORMATS = ("pdf", "jpg", "both")
-PICTURE_CROPS = ("center", "smart")
+ENV_PREFIX = "HITSTAR_EXTENDED_"
 DB_BACKENDS = ("sqlite", "mariadb")
 EXAMPLE_DOMAINS = ("example.com", "example.net", "example.org")  # reserved for examples
+
+# Settings of hitstar-extended 1, still accepted: these three under their new name, the
+# others only for 'migrate' (music_folders, pictures_folder) or not used any more.
+_RENAMED = {"pictures_by_year": "photo_match", "picture_any_year_fallback": "photo_year_fallback",
+            "picture_crop": "photo_crop"}
+_UNUSED = ("pick_songs", "music_excludes")
 
 
 class ConfigError(ValueError):
@@ -27,10 +30,11 @@ class ConfigError(ValueError):
 
 @dataclass
 class Config:
-    music_folders: list[Path] = field(default_factory=list)
-    pictures_folder: Path = Path("pictures")
+    # The folders the admin page shows: songs and photos are picked from them.
+    library_folders: list[Path] = field(default_factory=list)
     db_path: Path = Path("cards.db")
     cache_dir: Path | None = None  # default: "cache" next to db_path
+    output_dir: Path = Path("output")  # prints go to <output_dir>/<deck>/<version>
     db_backend: str = "sqlite"
     db_host: str = "localhost"
     db_port: int = 3306
@@ -39,6 +43,13 @@ class Config:
     db_password: str = ""
     db_name: str = ""
     base_url: str = "http://localhost:8000"
+    deck: str = ""  # the deck commands use when they name none (default: the only one)
+    admin_login: bool = True  # False: the admin page asks for no password
+    admin_password_file: Path | None = None  # default: "admin-password" next to db_path
+    # New decks start with these settings; each version can change them.
+    photo_match: str = "year"
+    photo_year_fallback: str = "nearest"
+    photo_crop: str = "center"
     card_w_cm: float = 8.5
     card_h_cm: float = 5.5
     page: str = "A4"
@@ -50,69 +61,35 @@ class Config:
     duplex: str = "long-edge"
     qr_error_correction: str = "M"
     output_format: str = "both"
-    output_dir: Path = Path("output")  # print runs go to <output_dir>/<deck>/<folder>
-    deck: str = "default"  # the deck the builder's commands use when none is named
     jpg_dpi: int = 300
-    picture_crop: str = "center"  # or "smart": keep the people whole (see framing.py)
-    pictures_by_year: bool = True  # False: any picture can go on any card
-    picture_any_year_fallback: bool = False
-    pick_songs: bool = False  # True: only songs picked on the command line get a card
-    music_excludes: list[str] = field(default_factory=list)
+    # Only 'migrate' reads these: where the decks of hitstar-extended 1 found songs and photos.
+    music_folders: list[Path] = field(default_factory=list)
+    pictures_folder: Path = Path("pictures")
     picture_excludes: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.cache_dir is None:
             self.cache_dir = Path(self.db_path).parent / "cache"
+        if self.admin_password_file is None:
+            self.admin_password_file = Path(self.db_path).parent / "admin-password"
 
-    @property
-    def card_size_mm(self) -> tuple[float, float]:
-        return self.card_w_cm * 10.0, self.card_h_cm * 10.0
-
-    @property
-    def grid_size_mm(self) -> tuple[float, float]:
-        """Width and height the card grid needs, margins included."""
-        card_w, card_h = self.card_size_mm
-        return (self.cols * card_w + (self.cols - 1) * self.spacing_mm + 2 * self.margin_mm,
-                self.rows * card_h + (self.rows - 1) * self.spacing_mm + 2 * self.margin_mm)
-
-    @property
-    def page_size_mm(self) -> tuple[float, float]:
-        if self.page == "grid":
-            return self.grid_size_mm
-        return PAGE_SIZES_MM[self.page]
+    def new_deck_settings(self) -> card_settings.Settings:
+        return card_settings.Settings(
+            match=self.photo_match, year_fallback=self.photo_year_fallback,
+            crop=self.photo_crop, card_w_cm=self.card_w_cm, card_h_cm=self.card_h_cm,
+            page=self.page, rows=self.rows, cols=self.cols, margin_mm=self.margin_mm,
+            spacing_mm=self.spacing_mm, corner_radius_mm=self.corner_radius_mm,
+            duplex=self.duplex, qr_error_correction=self.qr_error_correction,
+            output_format=self.output_format, jpg_dpi=self.jpg_dpi)
 
     def validate(self) -> None:
-        def one_of(name, allowed):
-            if getattr(self, name) not in allowed:
-                raise ConfigError(f"{name} must be one of {', '.join(allowed)}, "
-                                  f"got {getattr(self, name)!r}")
-
-        one_of("page", (*PAGE_SIZES_MM, "grid"))
-        one_of("duplex", DUPLEX_MODES)
-        one_of("qr_error_correction", QR_ERROR_CORRECTIONS)
-        one_of("output_format", OUTPUT_FORMATS)
-        one_of("picture_crop", PICTURE_CROPS)
-        one_of("db_backend", DB_BACKENDS)
-        if self.card_w_cm <= 0 or self.card_h_cm <= 0:
-            raise ConfigError("card_w_cm and card_h_cm must be greater than 0")
-        if self.rows < 1 or self.cols < 1:
-            raise ConfigError("rows and cols must be at least 1")
-        if self.margin_mm < 0 or self.spacing_mm < 0:
-            raise ConfigError("margin_mm and spacing_mm must not be negative")
-        max_radius = min(self.card_size_mm) / 2
-        if not 0 <= self.corner_radius_mm <= max_radius:
-            raise ConfigError(f"corner_radius_mm must be between 0 and {max_radius:g}, "
-                              f"got {self.corner_radius_mm:g}")
-        if self.jpg_dpi < 72:
-            raise ConfigError(f"jpg_dpi must be at least 72, got {self.jpg_dpi}")
-        need_w, need_h = self.grid_size_mm
-        page_w, page_h = self.page_size_mm
-        if need_w > page_w + 1e-6 or need_h > page_h + 1e-6:
-            raise ConfigError(
-                f"{self.rows} rows x {self.cols} columns of {self.card_w_cm:g} x "
-                f"{self.card_h_cm:g} cm cards need {need_w:g} x {need_h:g} mm with these "
-                f"margins and spacing, but {self.page} is {page_w:g} x {page_h:g} mm. "
-                f"Use fewer rows or columns, smaller margins, or page: grid.")
+        if self.db_backend not in DB_BACKENDS:
+            raise ConfigError(f"db_backend must be one of {', '.join(DB_BACKENDS)}, "
+                              f"got {self.db_backend!r}")
+        try:
+            self.new_deck_settings().validate()
+        except UserError as exc:
+            raise ConfigError(f"{exc} (in the settings for new decks)") from None
         url = urlsplit(self.base_url)
         if url.scheme not in ("http", "https") or not url.hostname or url.query or url.fragment:
             raise ConfigError(f"base_url must look like https://cards.example.com "
@@ -121,6 +98,14 @@ class Config:
             for name in ("db_user", "db_name"):
                 if not getattr(self, name):
                     raise ConfigError(f"{name} is required when db_backend is mariadb")
+        for folder in self.library_folders:
+            if not Path(folder).is_absolute():
+                raise ConfigError(f"library folder {folder} must be a full path")
+            for name in ("cache_dir", "output_dir"):  # their files never show: see files.py
+                own = Path(getattr(self, name))
+                if Path(folder) == own or Path(folder).is_relative_to(own):
+                    raise ConfigError(f"library folder {folder} is in {name} ({own}), "
+                                      f"which holds hitstar-extended's own files")
 
     @property
     def base_url_unusable(self) -> str | None:
@@ -135,8 +120,8 @@ class Config:
         return None
 
 
-_PATHS = {"pictures_folder", "db_path", "cache_dir", "output_dir"}
-_LISTS = {"music_folders", "music_excludes", "picture_excludes"}
+_PATHS = {"db_path", "cache_dir", "output_dir", "admin_password_file", "pictures_folder"}
+_FOLDER_LISTS = {"library_folders", "music_folders"}
 
 
 def _convert(name: str, value, kind, base: Path):
@@ -144,13 +129,18 @@ def _convert(name: str, value, kind, base: Path):
         p = Path(os.path.expandvars(os.path.expanduser(str(value))))
         return p if p.is_absolute() else base / p
 
-    if name in _LISTS:
-        if isinstance(value, str):  # from the environment
-            separator = os.pathsep if name == "music_folders" else ","
-            value = [part.strip() for part in value.split(separator) if part.strip()]
+    if name in _FOLDER_LISTS:
+        if isinstance(value, str):  # from the environment: folders separated by ':'
+            value = [part.strip() for part in value.split(os.pathsep) if part.strip()]
         if not isinstance(value, list):
-            raise ConfigError(f"{name} must be a list")
-        return [path(v) for v in value] if name == "music_folders" else [str(v) for v in value]
+            raise ConfigError(f"{name} must be a list of folders")
+        return [path(v) for v in value]
+    if name == "picture_excludes":
+        if isinstance(value, str):  # from the environment: patterns separated by ','
+            value = [part.strip() for part in value.split(",") if part.strip()]
+        if not isinstance(value, list):
+            raise ConfigError(f"{name} must be a list of patterns")
+        return [str(v) for v in value]
     if name in _PATHS:
         return path(value)
     if kind is bool:
@@ -163,6 +153,10 @@ def _convert(name: str, value, kind, base: Path):
         return kind(value)
     except (TypeError, ValueError):
         raise ConfigError(f"{name} must be a {kind.__name__}, got {value!r}") from None
+
+
+def _setting(data: dict, name: str):
+    return os.environ.get(ENV_PREFIX + name.upper(), data.get(name))
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -180,30 +174,43 @@ def load_config(path: str | Path | None = None) -> Config:
             raise ConfigError(f"{path} must contain settings as 'key: value' lines")
         base = path.resolve().parent
     known = {f.name: f for f in fields(Config)}
-    unknown = sorted(set(data) - set(known))
+    unknown = sorted(set(data) - set(known) - set(_RENAMED) - set(_UNUSED))
     if unknown:
         raise ConfigError(f"unknown setting(s) in {path}: {', '.join(unknown)}")
 
     values = {}
+    for old, new in _RENAMED.items():  # the old name counts while the new one isn't set
+        value = _setting(data, old)
+        if value is None or _setting(data, new) is not None:
+            continue
+        if new == "photo_crop":
+            values[new] = str(value)
+        else:
+            flag = _convert(old, value, bool, base)
+            values[new] = (("year" if flag else "random") if new == "photo_match"
+                           else ("any" if flag else "none"))
     for name, f in known.items():
-        value = os.environ.get(ENV_PREFIX + name.upper(), data.get(name))
+        value = _setting(data, name)
         if value is None:
             continue
         kind = f.type if f.type in (int, float, bool) else str
         values[name] = _convert(name, value, kind, base)
     cfg = Config(**values)
-    if "db_path" not in values:
-        cfg.db_path = base / cfg.db_path
-        if "cache_dir" not in values:
-            cfg.cache_dir = cfg.db_path.parent / "cache"
-    if "pictures_folder" not in values:
-        cfg.pictures_folder = base / cfg.pictures_folder
-    if "output_dir" not in values:
-        cfg.output_dir = base / cfg.output_dir
+    for name in ("db_path", "output_dir", "pictures_folder"):
+        if name not in values:
+            setattr(cfg, name, base / getattr(cfg, name))
+    if "cache_dir" not in values:
+        cfg.cache_dir = cfg.db_path.parent / "cache"
+    if "admin_password_file" not in values:
+        cfg.admin_password_file = cfg.db_path.parent / "admin-password"
     cfg.base_url = cfg.base_url.rstrip("/")
-    cfg.output_format = cfg.output_format.lower()
-    cfg.picture_crop = cfg.picture_crop.lower()
     cfg.db_backend = cfg.db_backend.lower()
     cfg.deck = cfg.deck.strip()
+    for name in ("photo_match", "photo_year_fallback", "photo_crop", "output_format",
+                 "duplex"):
+        setattr(cfg, name, getattr(cfg, name).strip().lower())
+    cfg.qr_error_correction = cfg.qr_error_correction.strip().upper()
+    cfg.page = card_settings.convert("page", cfg.page)  # A4, Letter or grid, however typed
+    cfg.library_folders = [Path(os.path.abspath(folder)) for folder in cfg.library_folders]
     cfg.validate()
     return cfg

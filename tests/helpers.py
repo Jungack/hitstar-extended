@@ -1,15 +1,22 @@
-"""Builders for test files: extra tags on copies of the test songs, and Ogg Opus.
+"""Builders for test files and decks: extra tags on copies of the test songs, Ogg Opus,
+decks made from the test data.
 
 test-data/ is read-only: every helper writes a new file under a pytest tmp_path.
 """
 
+import contextlib
+import random
 import shutil
+import socket
 import struct
+import threading
+import time
 from pathlib import Path
 
+import uvicorn
 from mutagen.ogg import OggPage
 
-from hitstar_extended import audio
+from hitstar_extended import audio, db, decks
 
 TEST_DATA = Path(__file__).resolve().parents[1] / "test-data"
 MUSIC = TEST_DATA / "music"
@@ -22,6 +29,11 @@ OGG = MUSIC / "Café Électrique/Rue des Ondes/03 Boulevard Binaire.ogg"
 M4A = MUSIC / "Café Électrique/Rue des Ondes/01 Les Néons de Minuit.m4a"
 
 SECRET = "Secret Spoiler 1999"  # tag text that must never reach a player
+
+# Every test song with artist, title and year (the Singles folder's song has no year).
+GOOD_MUSIC = ("music/Café Électrique", "music/Grauwerk", "music/Hollow Pines",
+              "music/Mira Solenne", "music/Neon Avenue", "music/The Paper Comets")
+GOOD_SONGS = 18  # songs in GOOD_MUSIC
 
 
 def copy(src: Path, dest_dir: Path, name: str | None = None) -> Path:
@@ -126,3 +138,55 @@ def write_opus(path: Path, packets: int = 50, comments: dict | None = None,
         page.serial = serial
     path.write_bytes(b"".join(page.write() for page in pages))
     return path
+
+
+def writable_copy(src: Path, dest: Path) -> Path:
+    """A copy of read-only test data that tests may change (tags, moves)."""
+    return copy_tree(src, dest)
+
+
+def new_deck(config, name="Family", music=GOOD_MUSIC, photos=("pictures",), commit=False,
+             seed=1) -> dict:
+    """A deck whose draft has the songs and photos of these library folders (relative to
+    the first library folder); committed with commit. Returns deck and version rows."""
+    root = Path(config.library_folders[0])
+    with db.opened(config) as store:
+        deck = decks.create_deck(store, config, name)
+        draft = decks.draft(store, deck["deck_id"])
+    random.seed(seed)
+    songs = decks.add_files(config, draft["version_id"], "music", [root / m for m in music])
+    pictures = decks.add_files(config, draft["version_id"], "photos",
+                               [root / p for p in photos])
+    version = draft
+    if commit:
+        with db.opened(config) as store:
+            version = decks.commit(store, config, decks.version(store, draft["version_id"]),
+                                   rng=random.Random(seed))["version"]
+    return {"deck": deck, "version": version, "songs": songs, "photos": pictures}
+
+
+def cards_of(config, version_id) -> list[dict]:
+    with db.opened(config) as store:
+        return decks.card_rows(store, version_id)
+
+
+@contextlib.contextmanager
+def serving(app, **options):
+    """Run a web app on a free local port in a thread (uvicorn options as given); yields
+    its address and stops it at the end."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", **options))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 20
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                raise RuntimeError("the test server did not start")
+            time.sleep(0.05)
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=20)
+        sock.close()
