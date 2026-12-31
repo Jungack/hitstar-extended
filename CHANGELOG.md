@@ -3,6 +3,16 @@
 All notable changes are listed here. Version numbers follow
 [Semantic Versioning](https://semver.org).
 
+## 2.1.1 (2026-12-31)
+
+- **Copies of a photo stay apart when files move.** `photos relink` and **Find moved
+  files** took the first file with the photo's content they came across. So two copies
+  in two folders could swap, and a copy in another folder (someone else's, say) could be
+  taken while the moved file itself was left out: the two photos became one. Now a file
+  that is no other photo's comes first, and of those the one whose path is most like the
+  old one; a file that is another photo's counts only once every folder was looked
+  through. Adding a moved copy to a draft finds the photo of its own folder too.
+
 ## 2.1.0 (2026-12-31)
 
 Photos can move: in a file manager, or in Nextcloud when it shares a library folder.

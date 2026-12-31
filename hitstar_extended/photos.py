@@ -101,9 +101,10 @@ def of_file(store, library, path: Path) -> dict:
         raise UserError("photo.unreadable", f"can't open {path}: {exc}",
                         path=str(path)) from None
     moved = _gone_with(store, content_hash)
-    if moved:
-        _move(store, moved[0], path)
-        return get(store, moved[0]["photo_id"])
+    if moved:  # of copies, the one from the most alike place, else the oldest
+        photo = max(moved, key=lambda row: _alike(row["path"], path))
+        _move(store, photo, path)
+        return get(store, photo["photo_id"])
     year, source = detect_year(path, library)
     photo_id = store.insert("photos", path=str(path), path_key=db.path_key(path), year=year,
                             year_source=source)
@@ -220,25 +221,65 @@ def _merge(store, keep: dict, drop: dict) -> None:
     store.run("DELETE FROM photos WHERE photo_id = ?", (drop_id,))
 
 
+def _alike(old, new) -> int:
+    """How many names at the end of two paths are the same: the file's, then its
+    folders'."""
+    same = 0
+    for old_name, new_name in zip(reversed(Path(old).parts), reversed(Path(new).parts)):
+        if old_name != new_name:
+            break
+        same += 1
+    return same
+
+
+def _pairs(rows: list[dict], files: list[tuple[Path, bool]], with_known: bool) -> list:
+    """Which photo (rows) goes to which file (path, another photo's?) of the same content:
+    files that are no other photo's first, then, with_known, the others. Each time the
+    most alike paths first, then the oldest photos and the files found first."""
+    pairs = []
+    for known in (False, True) if with_known else (False,):
+        free = [path for path, is_known in files if is_known == known]
+        taken_rows, taken_files = set(), set()
+        for _alikeness, r, f in sorted((-_alike(row["path"], path), r, f)
+                                       for r, row in enumerate(rows)
+                                       for f, path in enumerate(free)):
+            if r not in taken_rows and f not in taken_files:
+                taken_rows.add(r)
+                taken_files.add(f)
+                pairs.append((rows[r], free[f]))
+        rows = [row for r, row in enumerate(rows) if r not in taken_rows]
+    return pairs
+
+
 def relink(config, library, folders, wanted, progress=None, cancelled=None,
            lock=None) -> list:
     """Look in folders for photos whose file is gone (wanted: rows of gone()), and point
-    each one found at its new file: the file that holds what its file held. Only files of
-    a wanted size are read. Returns (old path, new path) per photo found. Each file is
-    its own transaction, under lock when given."""
+    each one found at its new file: a file that holds what its file held. Only files of a
+    wanted size are read. When there are copies, a file that is no other photo's comes
+    first, and of those the one whose path ends most like the old one (file name, then
+    folders). A file that is another photo's counts only once every folder was looked
+    through: the two photos then become one. Returns (old path, new path) per photo
+    found. Each file read and each photo moved is its own transaction, under lock when
+    given."""
     waiting = {}
     for row in sorted(wanted, key=lambda r: r["photo_id"]):
         if row["content_hash"]:
             waiting.setdefault((row["file_size"], row["content_hash"]), []).append(row)
-    found = []
+    sizes = {size for size, _hash in waiting}
+    files = {key: [] for key in waiting}  # per content: (path, another photo's?), as found
+    short = {key: len(rows) for key, rows in waiting.items()}  # free files still wanted
+    stopped = False
     paths = [path for folder in folders for path in library.walk(folder, "photos")]
     for index, path in enumerate(paths):
-        if not waiting or (cancelled and cancelled()):
+        if not short:
+            break
+        if cancelled and cancelled():
+            stopped = True
             break
         if progress:
             progress(index, len(paths))
         try:
-            if path.stat().st_size not in {size for size, _hash in waiting}:
+            if path.stat().st_size not in sizes:
                 continue
         except OSError:
             continue
@@ -247,19 +288,27 @@ def relink(config, library, folders, wanted, progress=None, cancelled=None,
                 content_hash, size = identify(store, path)
             except OSError:
                 continue
-            key = (size, content_hash)
-            if key not in waiting:
-                continue
-            photo = store.one("SELECT * FROM photos WHERE photo_id = ?",
-                              (waiting[key].pop(0)["photo_id"],))
-            if not waiting[key]:
-                del waiting[key]
-            if photo is None or Path(photo["path"]).is_file():  # found by another task
-                continue
-            _move(store, photo, path)
-            found.append((photo["path"], str(path)))
+            known = at_path(store, path) is not None
+        key = (size, content_hash)
+        if key not in files:
+            continue
+        files[key].append((path, known))
+        if not known and key in short:
+            short[key] -= 1
+            if not short[key]:
+                del short[key]
     if progress:
         progress(len(paths), len(paths))
+    found = []
+    for key, rows in waiting.items():
+        for row, path in _pairs(rows, files[key], with_known=not stopped):
+            with lock or contextlib.nullcontext(), db.opened(config) as store:
+                photo = store.one("SELECT * FROM photos WHERE photo_id = ?",
+                                  (row["photo_id"],))
+                if photo is None or Path(photo["path"]).is_file() or not path.is_file():
+                    continue  # found by another task meanwhile, or gone again
+                _move(store, photo, path)
+                found.append((photo["path"], str(path)))
     return found
 
 

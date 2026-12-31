@@ -428,6 +428,73 @@ def test_a_moved_photo_known_twice_becomes_one(config):
     assert check(config, made["version"])["counts"]["photos_missing"] == 0
 
 
+def _two_copies(config):
+    """A deck with pictures/2012, and a draft that also has a copy of IMG_0001.jpg in
+    albums/2012 (a photo of its own, added later). Returns deck, draft and the two photo
+    ids by path."""
+    made = new_deck(config, photos=("pictures/2012",), commit=True)
+    root = Path(config.library_folders[0])
+    original = root / "pictures/2012/IMG_0001.jpg"
+    copy = root / "albums/2012/IMG_0001.jpg"
+    copy.parent.mkdir(parents=True)
+    shutil.copy2(original, copy)
+    draft = new_draft(config, made["deck"])
+    with db.opened(config) as store:
+        decks.add_photos(store, config, draft, [copy])
+        ids = {path: photos.at_path(store, path)["photo_id"] for path in (original, copy)}
+    assert len(set(ids.values())) == 2
+    return made, draft, ids
+
+
+def test_copies_of_a_photo_each_go_back_to_their_own_folder(config):
+    made, draft, ids = _two_copies(config)
+    root = Path(config.library_folders[0])
+    shared = root / "Shared"
+    shared.mkdir()
+    for name in ("albums", "pictures"):  # albums/ is looked at first
+        shutil.move(root / name, shared / name)
+    with db.opened(config) as store:
+        gone = photos.gone(store)
+    assert set(ids.values()) <= {row["photo_id"] for row in gone}
+    photos.relink(config, Library(config.library_folders), [shared], gone)
+    with db.opened(config) as store:
+        for path, photo_id in ids.items():
+            assert photos.get(store, photo_id)["path"] == str(shared / path.relative_to(root))
+    assert check(config, made["version"])["counts"]["photos_missing"] == 0
+    assert check(config, draft)["counts"]["photos_missing"] == 0
+
+
+def test_a_moved_photo_is_not_taken_for_its_copy_in_another_folder(config):
+    made, _draft, ids = _two_copies(config)
+    root = Path(config.library_folders[0])
+    original, copy = ids
+    renamed = root / "Family photos"  # looked at after albums/, which has the copy
+    shutil.move(root / "pictures", renamed)
+    with db.opened(config) as store:
+        gone = photos.gone(store)
+    found = photos.relink(config, Library(config.library_folders), [root], gone)
+    assert (str(original), str(renamed / "2012/IMG_0001.jpg")) in found
+    with db.opened(config) as store:
+        assert photos.get(store, ids[original])["path"] == str(renamed / "2012/IMG_0001.jpg")
+        assert photos.get(store, ids[copy])["path"] == str(copy)  # still a photo of its own
+    assert check(config, made["version"])["counts"]["photos_missing"] == 0
+
+
+def test_adding_a_moved_copy_finds_the_photo_of_its_folder(config):
+    _made, draft, ids = _two_copies(config)
+    root = Path(config.library_folders[0])
+    original, copy = ids
+    shared = root / "Shared"
+    shared.mkdir()
+    for name in ("albums", "pictures"):
+        shutil.move(root / name, shared / name)
+    with db.opened(config) as store:
+        decks.add_photos(store, config, draft, [shared / "albums/2012/IMG_0001.jpg"])
+        assert photos.at_path(store, shared / "albums/2012/IMG_0001.jpg")["photo_id"] == \
+            ids[copy]
+        assert photos.get(store, ids[original])["path"] == str(original)  # still gone
+
+
 def test_matching_keeps_printed_cards_and_evens_out_new_ones(config):
     made = new_deck(config, music=("music/Neon Avenue",), photos=("pictures/1985",),
                     commit=True)

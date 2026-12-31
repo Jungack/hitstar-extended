@@ -368,7 +368,9 @@ the new tags at once; committed versions keep the text they were committed with.
 for the files of every deck that are missing: songs by their audio, photos by what the
 file holds. Each one found counts at once for its cards in every version and every deck.
 Use them after moving or renaming music or photos. They read only files that can be the
-one: for photos, files of the right size.
+one: for photos, files of the right size. When a photo has copies, a copy that is no other
+photo's comes first, and of those the one in the most alike place (same file name, then
+folder names): two copies in two folders each go back to their own.
 
 Names of decks and versions may have up to 100 letters (accents and other alphabets
 too), digits, spaces and `. _ - ' ’ & ( ) , ! +`. They start with a letter or a digit
