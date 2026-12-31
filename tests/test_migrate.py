@@ -359,6 +359,8 @@ def test_missing_files_are_listed_and_the_cards_keep_their_text(sqlite_config):
                      title="Regen über Köln")
     old.card(deck, 2, PLANES, 2007)
     old.commit(deck, "v1")
+    old.store.insert("songs", content_hash="f" * 32, path="/gone/Old Music/song.mp3",
+                     kind="mp3")  # a song no card has: its file doesn't matter
     old.close()
     (Path(sqlite_config.music_folders[0]) / REGEN).unlink()
 

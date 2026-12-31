@@ -90,6 +90,7 @@ def plan(store, config) -> dict:
     for row in old["cards"]:
         text_of[row["content_hash"]] = row
     song_rows, missing_songs = [], []
+    played = {row["content_hash"] for row in old["cards"] + old["version_cards"]}
     relative = [row["path"] for row in old["songs"] if not os.path.isabs(row["path"])]
     if relative and not config.music_folders:
         raise MigrationError(
@@ -100,8 +101,8 @@ def plan(store, config) -> dict:
         path = _song_file(row["path"], config.music_folders)
         found = tags.read(path) if path.is_file() else None
         if found is None or found["problem"]:
-            if not path.is_file():
-                missing_songs.append(str(path))
+            if not path.is_file() and row["content_hash"] in played:
+                missing_songs.append(str(path))  # songs no card has don't matter
             card = text_of.get(row["content_hash"], {})
             found = {name: card.get(name) for name in ("artist", "title", "album", "year")}
             stat = None
