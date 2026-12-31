@@ -139,7 +139,7 @@ export async function versionView(main, vid, tab) {
     const cards = new Map(report.cards.map((card) => [card.card_id, card]));
     const base = versions.find((v) => v.version_id === version.based_on);
     const hasDraft = versions.some((v) => v.status === "draft");
-    const missingSongs = report.cards.some((card) => card.song_problem);
+    const missingFiles = report.cards.some((card) => card.song_problem) || report.counts.photos_missing > 0;
     const stat = (value, label) => h("div", { class: "stat" }, h("b", {}, String(value)), h("span", {}, label));
     const box = h("div", {},
       h("div", { class: "panel" },
@@ -169,7 +169,7 @@ export async function versionView(main, vid, tab) {
         h("p", {}, t("version.commit_help")),
         h("div", { class: "row" },
           h("button", { type: "button", class: "primary", disabled: !editable() || report.needs.length > 0, onclick: commit }, t("version.commit")),
-          missingSongs ? h("button", { type: "button", onclick: relink, disabled: !!state.data.busy }, t("version.relink")) : null,
+          missingFiles ? h("button", { type: "button", onclick: relink, disabled: !!state.data.busy }, t("version.relink")) : null,
           h("span", { class: "spacer" }),
           h("button", { type: "button", class: "danger", disabled: !editable(), onclick: discard }, t("version.discard"))));
     } else {
@@ -179,7 +179,7 @@ export async function versionView(main, vid, tab) {
           hasDraft ? h("a", { class: "btn primary", href: `#/version/${versions.find((v) => v.status === "draft").version_id}/overview` }, t("version.open_draft"))
             : h("button", { type: "button", class: "primary", onclick: newDraft }, t("version.new_from", { label: version.label })),
           h("button", { type: "button", onclick: rename }, t("version.rename")),
-          missingSongs ? h("button", { type: "button", onclick: relink }, t("version.relink")) : null,
+          missingFiles ? h("button", { type: "button", onclick: relink }, t("version.relink")) : null,
           h("a", { class: "btn", href: `#/version/${vid}/prints` }, t("tab.prints"))));
     }
     add(box, actions);
@@ -219,7 +219,7 @@ export async function versionView(main, vid, tab) {
 
   async function relink() {
     await change(() => post(`/versions/${vid}/relink`, { folders: [] }), {
-      message: (result) => t("version.relinked", { found: result.found.length, missing: result.missing }),
+      message: (result) => t("version.relinked", { songs: result.songs.found.length, photos: result.photos.found.length, missing: result.songs.missing + result.photos.missing }),
     });
   }
 

@@ -7,6 +7,8 @@ Tables:
     songs           one row per song (audio hash): the file that holds it and that file's
                     tags as last read (artist, title, album, year; NULL when missing)
     photos          one row per photo file, with the year it shows (or NULL)
+    photo_hashes    what each photo's file held when last seen (SHA-256 and size), to
+                    find the photo again when its file moves or is renamed
     decks           named games
     cards           a deck's card for a song: its number and the secret token of its QR
                     code, both NULL until a version with the card is committed. A card is
@@ -17,7 +19,7 @@ Tables:
     version_cards   the cards of each version: photo, whether the photo was chosen by
                     hand (pinned), and the text the card shows
     version_photos  the photos each version may use
-    hash_cache      audio hashes by file path, size and modification time
+    hash_cache      audio and photo hashes by file path, size and modification time
     tag_cache       tags of music files the admin page listed, by path, size and time
     tag_edits       tag changes made on the admin page or the command line, to undo them
     deck_logs       what happened to each deck
@@ -58,6 +60,12 @@ CREATE TABLE IF NOT EXISTS photos (
     year INT,
     year_source VARCHAR(8)
 ){options};
+CREATE TABLE IF NOT EXISTS photo_hashes (
+    photo_id INT NOT NULL PRIMARY KEY,
+    content_hash CHAR(64) NOT NULL,
+    file_size BIGINT NOT NULL
+){options};
+CREATE INDEX IF NOT EXISTS photo_hashes_hash ON photo_hashes (content_hash);
 CREATE TABLE IF NOT EXISTS decks (
     deck_id {id},
     name VARCHAR(100) NOT NULL UNIQUE,

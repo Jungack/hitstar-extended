@@ -3,6 +3,22 @@
 All notable changes are listed here. Version numbers follow
 [Semantic Versioning](https://semver.org).
 
+## 2.1.0 (2026-12-31)
+
+Photos can move: in a file manager, or in Nextcloud when it shares a library folder.
+
+- **Moved photos are found again.** Photos are remembered by what their file holds too,
+  not only by their path. `photos relink` (or **Find moved files** on the admin page,
+  which now looks for songs and photos) points them at their new files, and their cards
+  follow in every version and deck. Adding a moved photo to a draft finds it as well. A
+  photo that ends up known twice becomes one photo; a year set by hand stays.
+- `migrate` reads every photo file once for this, so photos may move after migrating.
+- `songs relink` looks at every deck, like `photos relink`: songs and photos are shared
+  between decks.
+- The Overview counts the photo files that are gone.
+- README: the server set-up keeps the music and photos in one `library` folder, beside
+  the program's own folders.
+
 ## 2.0.0 (2026-12-31)
 
 A new way to make the cards: an admin page in the browser, and versions that you change

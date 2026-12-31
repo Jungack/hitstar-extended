@@ -591,25 +591,36 @@ def create_app(config) -> FastAPI:
 
     @app.post(f"{API}/versions/{{version_id}}/relink")
     def version_relink(version_id: int, body: Folders, response: Response):
+        """Find the version's song and photo files that moved, in folders (default: the
+        library)."""
         folders = [library.check(folder) for folder in body.folders] or \
             [folder for folder in library.folders if folder.is_dir()]
         with lock, db.opened(config) as store:
             row = decks.version(store, version_id)
             report = decks.check(store, row, refresh=row["status"] == decks.DRAFT)
             wanted = {card["content_hash"] for card in report["cards"] if card["song_problem"]}
-            if not wanted:
-                return {"report": {"found": [], "missing": 0}}
+            photo_ids = {p["photo_id"] for p in report["photos"]} | \
+                {card["photo_id"] for card in report["cards"] if card["photo_id"]}
+            gone = photos.gone(store, photo_ids)
+            if not wanted and not gone:
+                return {"report": {"songs": {"found": [], "missing": 0},
+                                   "photos": {"found": [], "missing": 0}}}
             if runner.busy(version_id):
                 raise Conflict("version.busy", "a task is working on this version: wait "
                                "until it is done", id=version_id)
 
             def task(job: jobs.Job) -> dict:
-                found = songs.relink(config, library, folders, wanted,
-                                     lambda done, total: job.progress("looking", done, total),
-                                     job.cancelled, lock)
-                return {"found": found, "missing": len(wanted) - len(found)}
+                def progress(done, total):
+                    job.progress("looking", done, total)
 
-            job = runner.submit("relink", task, version_id, missing=len(wanted))
+                found = songs.relink(config, library, folders, wanted, progress,
+                                     job.cancelled, lock) if wanted else []
+                moved = photos.relink(config, library, folders, gone, progress,
+                                      job.cancelled, lock) if gone else []
+                return {"songs": {"found": found, "missing": len(wanted) - len(found)},
+                        "photos": {"found": moved, "missing": len(gone) - len(moved)}}
+
+            job = runner.submit("relink", task, version_id, missing=len(wanted) + len(gone))
         response.status_code = 202
         return {"job": job.as_dict()}
 

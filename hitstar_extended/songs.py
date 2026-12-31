@@ -182,6 +182,14 @@ def undo_tag_edit(store, edit_id: int) -> dict:
     return after
 
 
+def gone(store) -> set[str]:
+    """The songs on the cards of any version whose file is gone."""
+    rows = store.query("SELECT DISTINCT s.content_hash, s.path FROM version_cards vc "
+                       "JOIN cards c ON c.card_id = vc.card_id "
+                       "JOIN songs s ON s.content_hash = c.content_hash")
+    return {row["content_hash"] for row in rows if not Path(row["path"]).is_file()}
+
+
 def relink(config, library, folders, wanted: set[str], progress=None, cancelled=None,
            lock=None) -> list:
     """Look in folders for the songs whose file is gone (wanted: their hashes), and point

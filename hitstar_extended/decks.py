@@ -428,6 +428,11 @@ def check(store, row: dict, refresh: bool = True) -> dict:
     unused = sum(1 for p in pool if not p["used"])
     if unused and rows:
         warnings.append({"code": "photo.unused", "count": unused})
+    gone_photos = {p["photo_id"] for p in pool if not Path(p["path"]).is_file()}
+    gone_unused = sum(1 for p in pool if p["photo_id"] in gone_photos and not p["used"])
+    if gone_unused:  # the cards' own photos have a warning each
+        warnings.append({"code": "photo.missing", "count": gone_unused})
+    gone_photos |= {r["photo_id"] for r in rows if r["photo_problem"]}
     counts = Counter(r["status"] for r in rows)
     return {"cards": rows, "photos": pool, "needs": needs, "warnings": warnings,
             "base": diff["base"], "removed": diff["removed"],
@@ -436,6 +441,7 @@ def check(store, row: dict, refresh: bool = True) -> dict:
                        "new": counts["new"], "changed": counts["changed"],
                        "same": counts["same"], "back": counts["back"],
                        "removed": len(diff["removed"]),
+                       "photos_missing": len(gone_photos),
                        "without_photo": without,
                        "pinned": sum(1 for r in rows if r["pinned"]),
                        "borrowed": sum(1 for r in rows if r["borrowed"])}}

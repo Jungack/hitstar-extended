@@ -134,9 +134,24 @@ def test_moved_songs_are_found_again(run, library):
     moved.parent.mkdir()
     song.rename(moved)
     assert "the song file is gone" in run("version", "show")
+    run("deck", "create", "Friends")  # relink looks at every deck
     out = run("songs", "relink")
     assert f"{song}\n    -> {moved}" in out and "Found 1 of 1 moved song(s)." in out
     assert "Every song file is where it was." in run("songs", "relink")
+
+
+def test_moved_photos_are_found_again(run, library):
+    run("deck", "create", "Family")
+    run("photos", "add", "pictures/2012")
+    photo = library / "pictures/2012/beach.png"
+    moved = library / "Shared/Anna/beach 2012.png"
+    moved.parent.mkdir(parents=True)
+    photo.rename(moved)
+    assert "1 photo file(s) are gone: 'photos relink' finds moved files" in \
+        run("version", "show")
+    out = run("photos", "relink")
+    assert f"{photo}\n    -> {moved}" in out and "Found 1 of 1 moved photo(s)." in out
+    assert "Every photo file is where it was." in run("photos", "relink")
 
 
 def test_names_and_renames(run, config):

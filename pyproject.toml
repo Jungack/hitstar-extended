@@ -1,6 +1,6 @@
 [project]
 name = "hitstar-extended"
-version = "2.0.0"
+version = "2.1.0"
 description = "A music timeline card game made from your own songs and photos: printed cards with QR codes, and a player website for phones"
 readme = "README.md"
 license = "MIT"

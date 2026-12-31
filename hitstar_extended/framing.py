@@ -16,7 +16,6 @@ it can.
 """
 
 import functools
-import hashlib
 import json
 import math
 import os
@@ -58,14 +57,6 @@ def missing_models(cache_dir: Path) -> list[str]:
     return [name for name in MODELS if not (folder / Path(name).name).is_file()]
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def model_file(name: str, cache_dir: Path) -> Path:
     """The model file, downloaded first if needed; its SHA-256 is checked either way."""
     folder = model_folder(cache_dir)
@@ -78,7 +69,7 @@ def model_file(name: str, cache_dir: Path) -> Path:
             with os.fdopen(fd, "wb") as out, urllib.request.urlopen(request, timeout=120) as r:
                 while chunk := r.read(1 << 20):
                     out.write(chunk)
-            if _sha256(Path(tmp)) != MODELS[name]:
+            if photos.file_hash(Path(tmp)) != MODELS[name]:
                 raise FramingError(f"{_ZOO + name} has the wrong SHA-256; not used")
             os.replace(tmp, path)
         except OSError as exc:
@@ -92,7 +83,7 @@ def model_file(name: str, cache_dir: Path) -> Path:
 
 @functools.cache
 def _checked(path: str) -> str:
-    return _sha256(Path(path))
+    return photos.file_hash(Path(path))
 
 
 @functools.cache
@@ -123,7 +114,7 @@ def _cached(path: Path) -> dict | None:
 def find(path: Path, cache_dir: Path) -> dict:
     """Faces and people in a picture as [x, y, w, h, score] fractions of its upright size."""
     folder = Path(cache_dir) / "people"
-    cached = folder / f"{_sha256(path)}.json"
+    cached = folder / f"{photos.file_hash(path)}.json"
     found = _cached(cached)
     if found:
         return found

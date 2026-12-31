@@ -441,8 +441,30 @@ def test_moved_songs_are_found_again(site, library):
     needs = ok(site.client.get(f"{API}/versions/{draft}"))["report"]["needs"]
     assert [n["code"] for n in needs] == ["card.song_missing"]
     result = finished(site, site.client.post(f"{API}/versions/{draft}/relink", json={}))
-    assert result == {"found": [[str(song), str(moved)]], "missing": 0}
+    assert result == {"songs": {"found": [[str(song), str(moved)]], "missing": 0},
+                      "photos": {"found": [], "missing": 0}}
     assert ok(site.client.get(f"{API}/versions/{draft}"))["report"]["needs"] == []
+
+
+def test_moved_photos_are_found_again(site, library):
+    _deck, draft = new_deck(site)
+    photo = library / "pictures/2012/beach.png"
+    ok(add(site, draft, "photos", photo))
+    moved = library / "Shared/beach.png"
+    moved.parent.mkdir()
+    photo.rename(moved)
+    report = ok(site.client.get(f"{API}/versions/{draft}"))["report"]
+    assert report["counts"]["photos_missing"] == 1
+    assert "photo.missing" in [w["code"] for w in report["warnings"]]
+    result = finished(site, site.client.post(f"{API}/versions/{draft}/relink", json={}))
+    assert result == {"songs": {"found": [], "missing": 0},
+                      "photos": {"found": [[str(photo), str(moved)]], "missing": 0}}
+    report = ok(site.client.get(f"{API}/versions/{draft}"))["report"]
+    assert report["counts"]["photos_missing"] == 0
+    assert [p["path"] for p in report["photos"]] == [str(moved)]
+    nothing = ok(site.client.post(f"{API}/versions/{draft}/relink", json={}))
+    assert nothing == {"report": {"songs": {"found": [], "missing": 0},
+                                  "photos": {"found": [], "missing": 0}}}
 
 
 def test_unknown_things_are_404(site):

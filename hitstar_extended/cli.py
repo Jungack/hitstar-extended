@@ -198,10 +198,12 @@ NEEDS = {
                          "files",
     "card.song_changed": "{who}: the file holds other audio now ({path})",
     "version.empty": "the version has no cards",
-    "card.photo_missing": "{who}: its photo is gone ({path})",
+    "card.photo_missing": "{who}: its photo is gone ({path}): 'photos relink' finds moved "
+                          "files",
     "card.twins": "{count} cards are {artist} - {title}",
     "card.no_photo": "{count} card(s) have no photo",
     "photo.unused": "{count} photo(s) are on no card",
+    "photo.missing": "{count} photo file(s) are gone: 'photos relink' finds moved files",
 }
 
 
@@ -317,16 +319,16 @@ def cmd_songs_replace(config, args):
     print(f"Card {card['card_number'] or '(new)'} plays {args.file} now, in every version.")
 
 
+def _relink_folders(library, args_folders) -> list[Path]:
+    return [library.check(path) for path in _paths(args_folders)] or \
+        [folder for folder in library.folders if folder.is_dir()]
+
+
 def cmd_songs_relink(config, args):
     library = library_of(config)
-    folders = [library.check(path) for path in _paths(args.folders)] or \
-        [folder for folder in library.folders if folder.is_dir()]
+    folders = _relink_folders(library, args.folders)
     with db.opened(config) as store:
-        deck = _deck(store, config, args.deck)
-        wanted = set()
-        for row in decks.versions(store, deck["deck_id"]):
-            report = decks.check(store, row, refresh=False)
-            wanted |= {card["content_hash"] for card in report["cards"] if card["song_problem"]}
+        wanted = songs.gone(store)
     if not wanted:
         print("Every song file is where it was.")
         return
@@ -339,6 +341,28 @@ def cmd_songs_relink(config, args):
     for old, new in found:
         print(f"  {old}\n    -> {new}")
     print(f"Found {len(found)} of {len(wanted)} moved song(s).")
+
+
+def cmd_photos_relink(config, args):
+    library = library_of(config)
+    folders = _relink_folders(library, args.folders)
+    with db.opened(config) as store:
+        gone = photos.gone(store)
+    if not gone:
+        print("Every photo file is where it was.")
+        return
+    progress = Progress()
+    try:
+        found = photos.relink(config, library, folders, gone,
+                              lambda done, total: progress("looking", done, total))
+    finally:
+        progress.end()
+    for old, new in found:
+        print(f"  {old}\n    -> {new}")
+    print(f"Found {len(found)} of {len(gone)} moved photo(s).")
+    unknown = sum(1 for row in gone if not row["content_hash"])
+    if unknown:
+        print(f"{unknown} of them can't be looked for: hitstar-extended never read their file.")
 
 
 def cmd_photos_add(config, args):
@@ -580,8 +604,8 @@ def _parser() -> argparse.ArgumentParser:
                   "number and QR code")
     sub.add_argument("card", metavar="CARD", help="its number, or the file of its song")
     sub.add_argument("file", metavar="FILE")
-    command(group, "relink", cmd_songs_relink, "find song files that moved, in folders "
-                                               "(default: the library folders)"
+    command(group, "relink", cmd_songs_relink, "find the song files of every deck that "
+            "moved, in folders (default: the library folders)", deck=False
             ).add_argument("folders", nargs="*", metavar="FOLDER")
 
     group = commands.add_parser("photos", help="the draft's photos")
@@ -590,6 +614,9 @@ def _parser() -> argparse.ArgumentParser:
             ).add_argument("paths", nargs="+", metavar="PATH")
     command(group, "remove", cmd_photos_remove, "take photos out of the draft"
             ).add_argument("paths", nargs="+", metavar="PATH")
+    command(group, "relink", cmd_photos_relink, "find the photo files of every deck that "
+            "moved or were renamed, in folders (default: the library folders)", deck=False
+            ).add_argument("folders", nargs="*", metavar="FOLDER")
     sub = command(group, "year", cmd_photos_year, "set the year of photos", deck=False)
     sub.add_argument("paths", nargs="+", metavar="PATH")
     sub.add_argument("--year", required=True,

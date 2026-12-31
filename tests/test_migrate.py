@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from hitstar_extended import audio, db, decks, migrate, server
+from hitstar_extended import audio, db, decks, migrate, photos, server
+from hitstar_extended.files import Library
 from tests.conftest import make_config, use_mariadb
 
 OLD_TABLES = """
@@ -335,6 +336,31 @@ def test_decks_with_their_own_pictures_folder_and_shared_songs(sqlite_config):
         == [("draft", 0)]
     with db.opened(sqlite_config) as store:
         assert store.value("SELECT COUNT(*) AS n FROM songs") == 2  # decks share songs
+
+
+def test_the_photos_can_move_after_the_migration(sqlite_config, library):
+    pictures = Path(sqlite_config.pictures_folder)
+    old = Version1(sqlite_config)
+    family = old.deck("Family")
+    party = old.deck("Party", pictures / "2012")
+    regen = old.card(family, 1, REGEN, 2003, "1985/scan_1985_001.jpg")
+    planes = old.card(party, 1, PLANES, 2007, "IMG_0002.jpg")
+    old.commit(family, "v1")
+    old.commit(party, "v1")
+    old.close()
+    run(sqlite_config)
+    moved = library / "shared/Anna/pictures"
+    moved.parent.mkdir(parents=True)
+    pictures.rename(moved)
+    with db.opened(sqlite_config) as store:
+        gone = photos.gone(store)
+    assert len(gone) == PHOTOS_IN_TEST_DATA and all(row["content_hash"] for row in gone)
+    found = photos.relink(sqlite_config, Library(sqlite_config.library_folders), [library],
+                          gone)
+    assert len(found) == PHOTOS_IN_TEST_DATA
+    assert played(sqlite_config, regen["token"])["photo"] == \
+        str(moved / "1985/scan_1985_001.jpg")
+    assert played(sqlite_config, planes["token"])["photo"] == str(moved / "2012/IMG_0002.jpg")
 
 
 def test_picture_excludes_of_version_1_still_count(tmp_path, library):

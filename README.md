@@ -335,6 +335,7 @@ uv run hitstar-extended songs replace CARD FILE          # card number, or the f
 uv run hitstar-extended songs relink [FOLDER...]         # find song files that moved
 uv run hitstar-extended photos add PATH...
 uv run hitstar-extended photos remove PATH...
+uv run hitstar-extended photos relink [FOLDER...]        # find photo files that moved
 uv run hitstar-extended photos year PATH... --year 1999  # or --year auto
 uv run hitstar-extended match set CARD PHOTO             # choose a card's photo
 uv run hitstar-extended match auto CARD                  # let chance choose it again
@@ -363,9 +364,11 @@ year); `--album ""` removes the album. Every change is saved with the old tags, 
 `tags undo` (or **Undo** on the admin page) writes them back. The cards of drafts take
 the new tags at once; committed versions keep the text they were committed with.
 
-`songs relink` looks through folders (default: the library folders) for the songs of
-cards whose file is missing, by their audio, and points the cards at the files it finds.
-Use it after moving or renaming music.
+`songs relink` and `photos relink` look through folders (default: the library folders)
+for the files of every deck that are missing: songs by their audio, photos by what the
+file holds. Each one found counts at once for its cards in every version and every deck.
+Use them after moving or renaming music or photos. They read only files that can be the
+one: for photos, files of the right size.
 
 Names of decks and versions may have up to 100 letters (accents and other alphabets
 too), digits, spaces and `. _ - ' ’ & ( ) , ! +`. They start with a letter or a digit
@@ -557,12 +560,13 @@ knows. A printed card keeps working as long as:
    redirect), or every printed card stops working.
 2. **The server has the same database.** It maps codes to cards. Back it up: copy
    `cards.db` while nothing changes it; for MariaDB, use `mariadb-dump`.
-3. **The song files stay where the cards found them.** Cards remember each song by its
-   full path. After moving or renaming music, run `songs relink` (or **Find moved songs**
-   on the admin page's Overview), which finds the files again by their audio. The
-   Overview lists the cards whose song file is missing: they can't play.
-4. **The photos stay where they were.** Cards remember their photo by its full path.
-   Without it, Reveal shows the text only.
+3. **The song and photo files can be found.** Cards remember each song and photo by its
+   full path, and by what the file holds. After moving or renaming files (in a file
+   manager, or in Nextcloud for a library folder it shares), run `songs relink` and
+   `photos relink`, or **Find moved files** on the admin page's Overview. Adding a moved
+   photo to a draft finds it too. The Overview lists the cards whose song file is
+   missing (they can't play) and the photo files that are gone (Reveal and prints show
+   the text only).
 
 The cache folder (`cache_dir`) holds nothing you need to keep.
 
@@ -580,7 +584,7 @@ sudo apt install -y git nginx certbot python3-certbot-nginx
 curl -LsSf https://astral.sh/uv/install.sh | sh        # then log out and in again
 sudo mkdir -p /opt/hitstar-extended /var/opt/hitstar-extended
 sudo chown "$USER": /opt/hitstar-extended /var/opt/hitstar-extended
-mkdir -p /var/opt/hitstar-extended/music /var/opt/hitstar-extended/photos
+mkdir -p /var/opt/hitstar-extended/library
 git clone <this repository's address> /opt/hitstar-extended
 cd /opt/hitstar-extended
 uv sync --locked --no-dev
@@ -590,15 +594,15 @@ uv sync --locked --no-dev
 
 ```yaml
 library_folders:
-  - /var/opt/hitstar-extended/music
-  - /var/opt/hitstar-extended/photos
+  - /var/opt/hitstar-extended/library
 db_path: /var/opt/hitstar-extended/data/cards.db
 output_dir: /var/opt/hitstar-extended/output
 base_url: https://cards.example.com
 ```
 
-Put your music and photos into those folders (with `rsync`, a shared folder …), or list
-folders that already hold them. Then choose the admin page's password:
+Put your music and photos into `library`, in any folders you like (with `rsync`, a
+folder Nextcloud shares …), or list folders that already hold them. The program's own
+folders (`data`, `output`) stay beside it. Then choose the admin page's password:
 
 ```bash
 cd /opt/hitstar-extended && .venv/bin/hitstar-extended password
@@ -780,14 +784,17 @@ Version 2 keeps every printed card working, but its database is laid out differe
    codes; they can't play until the files are back).
 5. **Migrate**: `uv run hitstar-extended migrate`.
 6. **Add `library_folders`**: the folders of your music and photos. `music_folders` and
-   `pictures_folder` aren't needed after this.
+   `pictures_folder` aren't needed after this. To keep the files somewhere else (in a
+   folder Nextcloud shares, for example), move them now, then run `songs relink` and
+   `photos relink`: the cards follow.
 7. Set the admin page's password, and start the player and the admin page.
 
 What it does:
 
 - Decks keep their names, versions their labels (v1, v2 …), names and dates, and cards
   their numbers, QR codes, text and photos.
-- Songs and photos are now remembered by their full path.
+- Songs and photos are now remembered by their full path, and by what the file holds
+  (every photo file is read once for this), so they can move afterwards.
 - A version's photos are the photos in its deck's pictures folder, as in version 1, and
   every photo its cards show.
 - Version 1's draft: when it has the same cards as the latest version, it is left out.

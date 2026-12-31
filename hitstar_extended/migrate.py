@@ -7,7 +7,8 @@ v2 ...), names and dates, and cards their numbers, QR codes, text and photos.
   the deck's pictures folder: both become full paths, with the config's music_folders
   and pictures_folder (or the deck's own pictures folder).
 - A version's photos are the photos in its deck's pictures folder, as in version 1, and
-  every photo its cards show.
+  every photo its cards show. What each photo file holds is noted (its SHA-256), so the
+  photos may move afterwards: 'photos relink' finds them again.
 - Version 1's draft (the cards as they were last changed): when it has the same cards as
   the latest version, it is left out. When it has cards that no version has (made by
   'scan' or 'batch', maybe printed: they play), it is committed as the next version, so
@@ -280,6 +281,8 @@ def migrate(config, check_only: bool = False, say=print) -> dict:
             say(f"Copy of the old database: {backup}")
             store._conn.isolation_level = None  # one transaction, DDL included
             store.run("BEGIN IMMEDIATE")
+        say("Writing the new database; every photo file is read once, which can take a "
+            "minute ...")
         try:
             _write(store, result)
             if store.backend == "sqlite":
@@ -310,6 +313,9 @@ def _write(store, result: dict) -> None:
     for song in result["songs"]:
         store.insert("songs", **song)
     photo_ids = {row["path"]: store.insert("photos", **row) for row in result["photos"]}
+    for path, photo_id in photo_ids.items():
+        if Path(path).is_file():
+            photos.remember(store, photo_id, Path(path))
     settings = result["settings"].to_json()
     for item in result["decks"]:
         deck = item["deck"]

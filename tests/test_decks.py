@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hitstar_extended import db, decks, matching, server, songs
+from hitstar_extended import db, decks, matching, photos, server, songs
 from hitstar_extended.errors import Conflict, NotFound, UserError
 from hitstar_extended.files import Library
 from tests.helpers import GOOD_SONGS, cards_of, new_deck
@@ -344,6 +344,88 @@ def test_moved_song_files_are_found_again(config):
     found = songs.relink(config, Library(config.library_folders), [root], wanted)
     assert len(found) == 3 and all(path.startswith(str(new)) for _, path in found)
     assert check(config, draft)["needs"] == []
+
+
+def test_moved_and_renamed_photos_are_found_again(config):
+    made = new_deck(config, commit=True)
+    v1 = made["version"]
+    root = Path(config.library_folders[0])
+    old, new = root / "pictures", root / "Nextcloud/Anna/Photos"
+    new.parent.mkdir(parents=True)
+    shutil.move(old, new)
+    (new / "2012/beach.png").rename(new / "2012/At the beach.png")
+    before = {c["card_id"]: (c["photo_id"], c["photo_path"])
+              for c in cards_of(config, v1["version_id"])}
+    report = check(config, v1)
+    assert report["counts"]["photos_missing"] == report["counts"]["photos"] == 10
+    with db.opened(config) as store:
+        gone = photos.gone(store)
+    assert len(gone) == 10 and all(row["content_hash"] for row in gone)
+    found = photos.relink(config, Library(config.library_folders), [root], gone)
+    assert len(found) == 10
+    renamed = {str(old / "2012/beach.png"): str(new / "2012/At the beach.png")}
+    after = {c["card_id"]: (c["photo_id"], c["photo_path"])
+             for c in cards_of(config, v1["version_id"])}
+    assert after == {card_id: (photo_id, renamed.get(path, path.replace(str(old), str(new)))
+                               if path else None)
+                     for card_id, (photo_id, path) in before.items()}
+    assert check(config, v1)["counts"]["photos_missing"] == 0
+    with db.opened(config) as store:
+        assert photos.gone(store) == []
+        shown = [server.playable_card(store, c["token"])["photo"]
+                 for c in cards_of(config, v1["version_id"]) if c["photo_path"]]
+    assert shown and all(Path(path).is_file() for path in shown)
+    # Nothing left to find: the second look reads no file.
+    assert photos.relink(config, Library(config.library_folders), [root], []) == []
+
+
+def test_adding_a_moved_photo_again_brings_back_its_cards(config):
+    made = new_deck(config, photos=("pictures/1985",), commit=True)
+    root = Path(config.library_folders[0])
+    photo = root / "pictures/1985/scan_1985_001.jpg"
+    elsewhere = root / "scans/scan from 1985.jpg"
+    elsewhere.parent.mkdir()
+    photo.rename(elsewhere)
+    draft = new_draft(config, made["deck"])
+    with db.opened(config) as store:
+        known = photos.at_path(store, photo)
+        decks.add_photos(store, config, draft, [elsewhere])
+        again = photos.at_path(store, elsewhere)
+    assert again["photo_id"] == known["photo_id"] and again["year"] == 1985
+    assert check(config, made["version"])["counts"]["photos_missing"] == 0
+    assert len(check(config, draft)["photos"]) == 2  # still the same two photos
+
+
+def test_a_moved_photo_known_twice_becomes_one(config):
+    made = new_deck(config, photos=("pictures/2012",), commit=True)
+    root = Path(config.library_folders[0])
+    photo = root / "pictures/2012/IMG_0001.jpg"
+    copy = root / "copies/IMG_0001.jpg"
+    copy.parent.mkdir()
+    shutil.copy2(photo, copy)
+    draft = new_draft(config, made["deck"])
+    with db.opened(config) as store:
+        decks.add_photos(store, config, draft, [copy])  # the photo is there: another one
+        first, second = photos.at_path(store, photo), photos.at_path(store, copy)
+        photos.set_year(store, Library(config.library_folders), second["photo_id"], 1999)
+    assert first["photo_id"] != second["photo_id"]
+    photo.unlink()
+    with db.opened(config) as store:
+        gone = photos.gone(store)
+    assert [row["photo_id"] for row in gone] == [first["photo_id"]]
+    found = photos.relink(config, Library(config.library_folders), [root], gone)
+    assert found == [(str(photo), str(copy))]
+    with db.opened(config) as store:
+        now = photos.at_path(store, copy)
+        assert (now["photo_id"], now["year"], now["year_source"]) == \
+            (first["photo_id"], 1999, "manual")  # the year set by hand stays
+        assert store.one("SELECT * FROM photos WHERE photo_id = ?",
+                         (second["photo_id"],)) is None
+    pool = {p["photo_id"] for p in check(config, draft)["photos"]}
+    assert first["photo_id"] in pool and second["photo_id"] not in pool
+    assert all(c["photo_id"] != second["photo_id"]
+               for c in cards_of(config, draft["version_id"]))
+    assert check(config, made["version"])["counts"]["photos_missing"] == 0
 
 
 def test_matching_keeps_printed_cards_and_evens_out_new_ones(config):

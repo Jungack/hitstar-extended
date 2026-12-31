@@ -1,7 +1,11 @@
 """Photos for the cards' answer sides: their years, thumbnails, and opening them upright.
 
-A photo is a file in a library folder, remembered by its path. Its year, for matching
-photos with songs of the same year, comes from (first that has one):
+A photo is a file in a library folder, remembered by its path and by what the file holds
+(its SHA-256). So a photo whose file is moved or renamed (in Nextcloud, for example) is
+found again: adding the moved file, or 'relink', points the photo at its new file, and the
+cards that show it, in every version, follow.
+
+Its year, for matching photos with songs of the same year, comes from (first that has one):
 
 1. the year set by hand on the admin page or with 'photos year';
 2. the nearest folder whose name starts with a year: 1985/..., 1985 Holidays/...,
@@ -11,6 +15,7 @@ photos with songs of the same year, comes from (first that has one):
    rarely have it; for them, a year folder or the year set by hand is the way.
 """
 
+import contextlib
 import functools
 import hashlib
 import io
@@ -78,9 +83,12 @@ def at_path(store, path) -> dict | None:
 
 
 def of_file(store, library, path: Path) -> dict:
-    """The photo of a file, saved with its year the first time."""
+    """The photo of a file, saved with its year the first time. A file that holds what the
+    file of a photo held, when that file is gone, is that photo moved: the photo follows
+    it, with its year and its cards."""
     photo = at_path(store, path)
     if photo is not None:
+        remember(store, photo["photo_id"], path)
         return photo
     if not files.is_photo_file(path):
         raise UserError("photo.not_photo", f"{path} is not a photo (JPG, PNG, WebP, GIF, BMP "
@@ -88,12 +96,18 @@ def of_file(store, library, path: Path) -> dict:
     try:
         with Image.open(path) as img:  # reads only the start of the file
             img.size  # noqa: B018 - a file that only has a photo's name fails here
+        content_hash, size = identify(store, path)
     except Exception as exc:  # noqa: BLE001 - Pillow raises many kinds for damaged files
         raise UserError("photo.unreadable", f"can't open {path}: {exc}",
                         path=str(path)) from None
+    moved = _gone_with(store, content_hash)
+    if moved:
+        _move(store, moved[0], path)
+        return get(store, moved[0]["photo_id"])
     year, source = detect_year(path, library)
     photo_id = store.insert("photos", path=str(path), path_key=db.path_key(path), year=year,
                             year_source=source)
+    store.insert("photo_hashes", photo_id=photo_id, content_hash=content_hash, file_size=size)
     return get(store, photo_id)
 
 
@@ -114,6 +128,139 @@ def set_year(store, library, photo_id: int, year) -> dict:
         source = "manual"
     store.update("photos", {"photo_id": photo_id}, year=found, year_source=source)
     return get(store, photo_id)
+
+
+# --- moved photos ----------------------------------------------------------------------
+
+def file_hash(path: Path) -> str:
+    """The SHA-256 of a file."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def identify(store, path: Path) -> tuple[str, int]:
+    """What a photo file holds (SHA-256) and its size, remembered by path, size and
+    modification time, so that a file is read only once."""
+    stat = Path(path).stat()
+    cached = store.one("SELECT kind, content_hash FROM hash_cache "
+                       "WHERE path_key = ? AND size = ? AND mtime_ns = ?",
+                       (db.path_key(path), stat.st_size, stat.st_mtime_ns))
+    if cached and cached["kind"] == "photo":
+        return cached["content_hash"], stat.st_size
+    content_hash = file_hash(path)
+    store.run("REPLACE INTO hash_cache (path_key, size, mtime_ns, kind, content_hash) "
+              "VALUES (?, ?, ?, 'photo', ?)",
+              (db.path_key(path), stat.st_size, stat.st_mtime_ns, content_hash))
+    return content_hash, stat.st_size
+
+
+def remember(store, photo_id: int, path: Path) -> None:
+    """Note what a photo's file holds now; a file that can't be read is left as noted."""
+    try:
+        content_hash, size = identify(store, path)
+    except OSError:
+        return
+    store.run("REPLACE INTO photo_hashes (photo_id, content_hash, file_size) VALUES (?, ?, ?)",
+              (photo_id, content_hash, size))
+
+
+def gone(store, photo_ids=None) -> list[dict]:
+    """The photos whose file is gone, of photo_ids or of every version, with what their
+    file held (content_hash and file_size; None when it was never read)."""
+    rows = store.query("SELECT p.photo_id, p.path, h.content_hash, h.file_size FROM photos p "
+                       "LEFT JOIN photo_hashes h ON h.photo_id = p.photo_id")
+    if photo_ids is None:
+        photo_ids = {row["photo_id"] for row in store.query(
+            "SELECT photo_id FROM version_photos UNION "
+            "SELECT photo_id FROM version_cards WHERE photo_id IS NOT NULL")}
+    photo_ids = set(photo_ids)
+    return [row for row in rows
+            if row["photo_id"] in photo_ids and not Path(row["path"]).is_file()]
+
+
+def _gone_with(store, content_hash: str) -> list[dict]:
+    """The photos whose file held this and is gone, oldest first."""
+    rows = store.query("SELECT p.* FROM photo_hashes h JOIN photos p ON p.photo_id = h.photo_id "
+                       "WHERE h.content_hash = ? ORDER BY p.photo_id", (content_hash,))
+    return [row for row in rows if not Path(row["path"]).is_file()]
+
+
+def _move(store, photo: dict, path: Path) -> None:
+    """Point a photo whose file is gone at the file it moved to. If that file is known as
+    another photo already (added after the move), the two become one: this one."""
+    other = at_path(store, path)
+    if other is not None and other["photo_id"] != photo["photo_id"]:
+        _merge(store, photo, other)
+    store.update("photos", {"photo_id": photo["photo_id"]}, path=str(path),
+                 path_key=db.path_key(path))
+    remember(store, photo["photo_id"], path)
+
+
+def _merge(store, keep: dict, drop: dict) -> None:
+    """The versions and cards of drop show keep instead, and drop is forgotten. A year set
+    by hand on drop stays."""
+    keep_id, drop_id = keep["photo_id"], drop["photo_id"]
+    has_keep = {row["version_id"] for row in store.query(
+        "SELECT version_id FROM version_photos WHERE photo_id = ?", (keep_id,))}
+    for row in store.query("SELECT version_id FROM version_photos WHERE photo_id = ?",
+                           (drop_id,)):
+        if row["version_id"] in has_keep:
+            store.run("DELETE FROM version_photos WHERE version_id = ? AND photo_id = ?",
+                      (row["version_id"], drop_id))
+        else:
+            store.run("UPDATE version_photos SET photo_id = ? WHERE version_id = ? AND "
+                      "photo_id = ?", (keep_id, row["version_id"], drop_id))
+    store.run("UPDATE version_cards SET photo_id = ? WHERE photo_id = ?", (keep_id, drop_id))
+    if drop["year_source"] == "manual" and keep["year_source"] != "manual":
+        store.update("photos", {"photo_id": keep_id}, year=drop["year"], year_source="manual")
+    store.run("DELETE FROM photo_hashes WHERE photo_id = ?", (drop_id,))
+    store.run("DELETE FROM photos WHERE photo_id = ?", (drop_id,))
+
+
+def relink(config, library, folders, wanted, progress=None, cancelled=None,
+           lock=None) -> list:
+    """Look in folders for photos whose file is gone (wanted: rows of gone()), and point
+    each one found at its new file: the file that holds what its file held. Only files of
+    a wanted size are read. Returns (old path, new path) per photo found. Each file is
+    its own transaction, under lock when given."""
+    waiting = {}
+    for row in sorted(wanted, key=lambda r: r["photo_id"]):
+        if row["content_hash"]:
+            waiting.setdefault((row["file_size"], row["content_hash"]), []).append(row)
+    found = []
+    paths = [path for folder in folders for path in library.walk(folder, "photos")]
+    for index, path in enumerate(paths):
+        if not waiting or (cancelled and cancelled()):
+            break
+        if progress:
+            progress(index, len(paths))
+        try:
+            if path.stat().st_size not in {size for size, _hash in waiting}:
+                continue
+        except OSError:
+            continue
+        with lock or contextlib.nullcontext(), db.opened(config) as store:
+            try:
+                content_hash, size = identify(store, path)
+            except OSError:
+                continue
+            key = (size, content_hash)
+            if key not in waiting:
+                continue
+            photo = store.one("SELECT * FROM photos WHERE photo_id = ?",
+                              (waiting[key].pop(0)["photo_id"],))
+            if not waiting[key]:
+                del waiting[key]
+            if photo is None or Path(photo["path"]).is_file():  # found by another task
+                continue
+            _move(store, photo, path)
+            found.append((photo["path"], str(path)))
+    if progress:
+        progress(len(paths), len(paths))
+    return found
 
 
 # --- opening photos --------------------------------------------------------------------
