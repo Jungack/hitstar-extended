@@ -22,6 +22,13 @@ DESKTOP = {"viewport": {"width": 1280, "height": 900}, "locale": "en-US"}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True,
          "locale": "fr-FR"}
 SINGLE = "Unknown Garage Band - Demo Take 3.mp3"
+# Every message the page shows, so that a test waiting for one message can say which
+# others came instead.
+MESSAGES = """new MutationObserver((changes) => changes.forEach((change) => {
+  for (const node of change.addedNodes) {
+    if (node.classList?.contains("toast")) (window.messages ??= []).push(node.textContent);
+  }
+})).observe(document, { childList: true, subtree: true });"""
 
 
 @pytest.fixture(scope="module")
@@ -44,6 +51,7 @@ def browser():
 
 def open_page(browser, site, problems, **options):
     context = browser.new_context(accept_downloads=True, **options)
+    context.add_init_script(MESSAGES)
     page = context.new_page()
     page.on("pageerror", lambda error: problems.append(f"page error: {error}"))
     # Script errors and refusals (the page's Content-Security-Policy) show in the console;
@@ -61,7 +69,11 @@ def log_in(page, password=PASSWORD):
 
 
 def toast(page, text):
-    expect(page.locator(".toast", has_text=text).first).to_be_visible(timeout=30000)
+    try:
+        expect(page.locator(".toast", has_text=text).first).to_be_visible(timeout=30000)
+    except AssertionError as error:
+        shown = page.evaluate("window.messages ?? []")
+        raise AssertionError(f"no message {text!r}; the page showed {shown}") from error
 
 
 def tab(page, name):
@@ -247,5 +259,46 @@ def test_the_page_on_a_phone_in_french(site, browser):
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
     clean(page)
     page.screenshot(path=PROOF / "admin-8-phone-songs.png")
+    context.close()
+    assert problems == []
+
+
+@pytest.mark.parametrize("answer", ["old", "none"])
+def test_a_task_is_not_lost_to_a_late_or_missing_answer(site, browser, answer):
+    """The page asks the server for its tasks after each page change, and while it waits
+    for one. An answer to a question asked just before a task started doesn't list it
+    ("old"), and a question can get no answer ("none"). Neither means the task is gone.
+    Before 3.0.1 the page said it was, although the task ran and finished: on GitHub's
+    test machine, that happened to the test sheet above."""
+    problems = []
+    context, page = open_page(browser, site, problems, **DESKTOP)
+    log_in(page)
+    page.get_by_label("Name of the deck").fill(f"Party {answer}")
+    page.get_by_role("button", name="Create").click()
+    expect(page.get_by_role("heading", name=f"Party {answer}")).to_be_visible()
+    page.get_by_role("link", name="Draft", exact=True).click()
+    expect(page.get_by_text("The version has no cards yet: add songs.")).to_be_visible()
+    clean(page)
+
+    held = []  # the page's next question about tasks, which a page change asks
+    page.route("**/admin/api/jobs", lambda route: held.append(route))
+    tab(page, "Songs")
+    while not held:
+        page.wait_for_timeout(20)
+    page.get_by_role("button", name="Add from the library").click()
+    open_folder(page, str(site.library))
+    open_folder(page, "music")
+    page.locator(".folder", has_text="Grauwerk").get_by_role("button", name="Add all").click()
+    with page.expect_response(lambda response: response.request.method == "POST"
+                              and response.url.endswith("/add")) as started:
+        page.locator("#modal").get_by_role("button", name="OK").click()
+    assert started.value.status == 202  # a task, which the page now waits for
+    page.wait_for_timeout(300)
+    if answer == "old":
+        held[0].fulfill(json={"jobs": []})  # as it was when asked: no such task yet
+    else:
+        held[0].abort()
+    page.unroute("**/admin/api/jobs")  # the questions after it get the real answer
+    toast(page, "3 songs added")
     context.close()
     assert problems == []

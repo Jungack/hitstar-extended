@@ -183,9 +183,12 @@ export function promptBox(title, label, value = "", { help = "", ok = t("save"),
 
 // --- tasks ----------------------------------------------------------------------------
 
-const waiting = new Map(); // job id -> [resolve, reject]
+// Job id -> { resolve, reject, known }, where known counts the questions about the tasks
+// asked before the page knew of this one.
+const waiting = new Map();
 let polling = null;
 let lastJobs = [];
+let questions = 0;
 
 function jobText(job) {
   const kind = t(`job.${job.kind}`);
@@ -212,29 +215,36 @@ function renderJobs() {
 }
 
 async function poll() {
+  const question = ++questions;
+  let jobs = null;
   try {
-    lastJobs = (await get("/jobs")).jobs;
+    jobs = (await get("/jobs")).jobs;
   } catch {
-    lastJobs = [];
+    // No answer (the server restarts, say): ask again, and take no task for gone.
+  }
+  if (jobs) {
+    lastJobs = jobs;
+    for (const job of jobs) {
+      const waiter = waiting.get(job.id);
+      if (waiter && !["queued", "running"].includes(job.state)) {
+        waiting.delete(job.id);
+        if (job.state === "done") waiter.resolve(job.result);
+        else waiter.reject(job.state === "cancelled" ? new ApiError(409, { code: "job.cancelled", message: "cancelled" }) : new ApiError(500, job.error));
+      }
+    }
+    // A task the answer doesn't list is gone (the server restarted), unless the question
+    // was asked before the page knew of the task: the task may have started after it.
+    for (const [id, waiter] of waiting) {
+      if (question > waiter.known && !jobs.some((job) => job.id === id)) {
+        waiting.delete(id);
+        waiter.reject(new ApiError(404, { code: "job.not_found", message: "task gone" }));
+      }
+    }
   }
   renderJobs();
-  for (const job of lastJobs) {
-    const handlers = waiting.get(job.id);
-    if (handlers && !["queued", "running"].includes(job.state)) {
-      waiting.delete(job.id);
-      if (job.state === "done") handlers[0](job.result);
-      else handlers[1](job.state === "cancelled" ? new ApiError(409, { code: "job.cancelled", message: "cancelled" }) : new ApiError(500, job.error));
-    }
-  }
-  for (const [id, handlers] of waiting) {
-    if (!lastJobs.some((job) => job.id === id)) {
-      waiting.delete(id);
-      handlers[1](new ApiError(404, { code: "job.not_found", message: "task gone" }));
-    }
-  }
   const active = lastJobs.some((job) => ["queued", "running"].includes(job.state)) || waiting.size;
   const recent = lastJobs.some((job) => job.finished && Date.now() / 1000 - job.finished < 8);
-  polling = active || recent ? setTimeout(poll, active ? 700 : 2000) : null;
+  polling = active || recent ? setTimeout(poll, !jobs ? 3000 : active ? 700 : 2000) : null;
 }
 
 export function watchJobs() {
@@ -245,7 +255,7 @@ export function watchJobs() {
 export function settled(answer) {
   if (!answer || !answer.job) return Promise.resolve(answer?.report ?? answer);
   return new Promise((resolve, reject) => {
-    waiting.set(answer.job.id, [resolve, reject]);
+    waiting.set(answer.job.id, { resolve, reject, known: questions });
     watchJobs();
   });
 }

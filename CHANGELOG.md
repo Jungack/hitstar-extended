@@ -3,6 +3,19 @@
 All notable changes are listed here. Version numbers follow
 [Semantic Versioning](https://semver.org).
 
+## 3.0.1 (2027-01-02)
+
+- **The admin page no longer loses a task it waits for.** The page asks the server for
+  its tasks after each page change, and every moment while a task runs. An answer to a
+  question asked just before a new task started doesn't list that task, and when such
+  an answer came in after the page had noted the task, the page said "The task is gone",
+  although the task ran and finished. The same happened when one question got no
+  answer. Now only an answer to a question asked after the task started can say it is
+  gone, and a question without an answer is asked again. This made the admin page's
+  browser test fail on GitHub's test machine, at the test sheet.
+- The browser tests name the messages the page showed when the one they wait for
+  doesn't come.
+
 ## 3.0.0 (2027-01-02)
 
 One program for the player and the admin page, so a server needs one service.
