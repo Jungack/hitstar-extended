@@ -110,11 +110,11 @@ library_folders:
 base_url: http://192.168.1.20:8000
 ```
 
-Choose a password for the admin page (at least 10 characters), and start the page:
+Choose a password for the admin page (at least 10 characters), and start the program:
 
 ```bash
 uv run hitstar-extended password
-uv run hitstar-extended admin          # then open http://127.0.0.1:8001/admin/
+uv run hitstar-extended serve          # then open http://127.0.0.1:8000/admin/
 ```
 
 On the admin page:
@@ -132,13 +132,9 @@ On the admin page:
 7. **Prints** → **Test sheet** or **All cards and the rules**. Then open `cards.pdf`, or
    download everything as a zip.
 
-To play, start the player in another terminal, and scan a QR code with a phone on the
-same Wi-Fi. If the phone can't open the page, the computer's firewall may be blocking
-port 8000.
-
-```bash
-uv run hitstar-extended serve          # the player, on port 8000
-```
+To play, scan a QR code with a phone on the same Wi-Fi: the program that serves the
+admin page is the player too. If the phone can't open the page, the computer's firewall
+may be blocking port 8000.
 
 The same with commands instead of the admin page:
 
@@ -173,8 +169,8 @@ server unless you choose MariaDB.
 
 Run the program with `uv run hitstar-extended COMMAND`; `.venv/bin/hitstar-extended`
 works too. It reads `config.yaml` from the current folder; for another file, pass
-`--config FILE` before the command. `hitstar-extended-server` still starts the player,
-as in version 1.
+`--config FILE` before the command. `hitstar-extended-server` is the same as
+`hitstar-extended serve`, as in version 1.
 
 ## Configuration
 
@@ -214,9 +210,11 @@ A misspelt setting is an error, and so is a grid that doesn't fit on the page.
 
 ## The admin page
 
+The program that plays the cards serves the admin page too, under `/admin/`:
+
 ```bash
-uv run hitstar-extended admin                            # http://127.0.0.1:8001/admin/
-uv run hitstar-extended admin --host 0.0.0.0 --port 8001 # reachable from other computers
+uv run hitstar-extended serve                            # http://127.0.0.1:8000/admin/
+uv run hitstar-extended serve --no-admin                 # only the player
 ```
 
 <p align="center">
@@ -353,8 +351,8 @@ uv run hitstar-extended print [V] --changes              # new and changed cards
 uv run hitstar-extended print [V] --cards 3,7,12
 uv run hitstar-extended print [V] --test-sheet
 
-uv run hitstar-extended serve [--host 0.0.0.0] [--port 8000]   # the player
-uv run hitstar-extended admin [--host 127.0.0.1] [--port 8001] # the admin page
+uv run hitstar-extended serve [--host 0.0.0.0] [--port 8000] [--no-admin]
+                                                         # the player and the admin page
 uv run hitstar-extended password                         # set the admin password
 uv run hitstar-extended migrate [--check]                # update a version 1 database
 ```
@@ -533,7 +531,8 @@ uv run hitstar-extended serve                            # listens on 0.0.0.0:80
 uv run hitstar-extended serve --host 127.0.0.1 --port 8000
 ```
 
-It answers only these addresses; everything else is 404:
+Besides the admin page under `/admin/`, it answers only these addresses; everything
+else is 404:
 
 - `GET /c/<code>`: the player page. It shows "Card N", the play/pause button, a progress
   bar and **Reveal**.
@@ -543,8 +542,8 @@ It answers only these addresses; everything else is 404:
 - `POST /c/<code>/reveal`: the year, artist and title, and the card's photo. The page
   fetches them only when the player taps Reveal.
 
-Before Reveal, the phone's lock screen shows "Music card N", not the song. The player
-only reads: the database, the songs and the photos. It writes only its cache.
+Before Reveal, the phone's lock screen shows "Music card N", not the song. These
+addresses only read: the database, the songs and the photos. They write only the cache.
 
 **Phones.** MP3, M4A (AAC) and FLAC play on iPhone and Android as they are. iPhones play
 Ogg Vorbis and Opus only from iOS 18.4 on, so those songs reach the phones as M4A (AAC,
@@ -575,7 +574,7 @@ The cache folder (`cache_dir`) holds nothing you need to keep.
 ## Running on a server
 
 You can run everything on one server: the player for the phones, and the admin page
-behind a password, both behind nginx with HTTPS. These steps are for Debian or Ubuntu.
+behind a password, in one program behind nginx with HTTPS. These steps are for Debian or Ubuntu.
 Run them as your normal user, not as root. The program goes into `/opt/hitstar-extended`,
 its data into `/var/opt/hitstar-extended`.
 
@@ -610,17 +609,19 @@ folders (`data`, `output`) stay beside it. Then choose the admin page's password
 cd /opt/hitstar-extended && .venv/bin/hitstar-extended password
 ```
 
-**3. The services.** Two of them: the player, which only reads (it writes only its cache
-in `data/`), and the admin page, which also writes the database, the prints and the tags
-of song files. The `Protect…` lines let each one write nowhere else. If your library
-folders are outside `/var/opt/hitstar-extended`, add them to the admin page's
-`ReadWritePaths`; keep the unit's name, `hitstar-extended-admin`, which fail2ban looks
-for.
+**3. The service.** One program serves the player and the admin page. The admin page
+writes the database, the prints and the tags of song files; the `Protect…` lines let the
+program write nowhere else. If your library folders are outside
+`/var/opt/hitstar-extended`, add them to `ReadWritePaths`. fail2ban looks for the unit's
+name, `hitstar-extended`: keep it, or change it in the fail2ban filter too. The admin
+page's long tasks (printing, adding folders) run at a lower priority by themselves (nice
+10), so the player stays quick. For only the player, as in version 1, add `--no-admin`
+to `ExecStart` and keep `ReadWritePaths` to `/var/opt/hitstar-extended/data`.
 
 ```bash
 sudo tee /etc/systemd/system/hitstar-extended.service >/dev/null <<EOF
 [Unit]
-Description=hitstar-extended player
+Description=hitstar-extended: the player and the admin page
 After=network.target
 
 [Service]
@@ -628,26 +629,6 @@ User=$USER
 WorkingDirectory=/opt/hitstar-extended
 ExecStart=/opt/hitstar-extended/.venv/bin/hitstar-extended serve --host 127.0.0.1 --port 8000
 Restart=on-failure
-ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=/var/opt/hitstar-extended/data
-PrivateTmp=yes
-NoNewPrivileges=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-sudo tee /etc/systemd/system/hitstar-extended-admin.service >/dev/null <<EOF
-[Unit]
-Description=hitstar-extended admin page
-After=network.target
-
-[Service]
-User=$USER
-WorkingDirectory=/opt/hitstar-extended
-ExecStart=/opt/hitstar-extended/.venv/bin/hitstar-extended admin --host 127.0.0.1 --port 8001
-Restart=on-failure
-Nice=10
 MemoryMax=1536M
 ProtectSystem=strict
 ProtectHome=read-only
@@ -659,9 +640,9 @@ NoNewPrivileges=yes
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now hitstar-extended hitstar-extended-admin
+sudo systemctl enable --now hitstar-extended
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/c/test   # 404: the player runs
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8001/admin/   # 200: the admin page runs
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/admin/   # 200: the admin page runs
 ```
 
 **4. HTTPS with nginx and Let's Encrypt.** Point your domain at the server, and open
@@ -680,12 +661,6 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
-    location /admin {
-        proxy_pass http://127.0.0.1:8001;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
 }
 EOF
 sudo ln -s /etc/nginx/sites-available/hitstar-extended /etc/nginx/sites-enabled/
@@ -693,17 +668,16 @@ sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx --redirect -d cards.example.com
 ```
 
-The admin page is then at `https://cards.example.com/admin/`. It trusts the
-`X-Forwarded-For` and `X-Forwarded-Proto` headers only from a proxy on the same
-computer: it logs failed logins with the browser's address, and its login cookie is sent
-over HTTPS only.
+The admin page is then at `https://cards.example.com/admin/`. Keep the two
+`X-Forwarded-…` lines: with them, the admin page logs failed logins with the browser's
+address, and sends its login cookie over HTTPS only. The program trusts these headers
+only from a proxy on the same computer.
 
 With Caddy instead of nginx, this Caddyfile is enough, and Caddy gets the certificate
 itself:
 
 ```
 cards.example.com {
-    reverse_proxy /admin* 127.0.0.1:8001
     reverse_proxy 127.0.0.1:8000
 }
 ```
@@ -711,10 +685,10 @@ cards.example.com {
 **5. Updates.**
 
 ```bash
-cd /opt/hitstar-extended && git pull && uv sync --locked --no-dev && sudo systemctl restart hitstar-extended hitstar-extended-admin
+cd /opt/hitstar-extended && git pull && uv sync --locked --no-dev && sudo systemctl restart hitstar-extended
 ```
 
-The logs: `journalctl -u hitstar-extended -u hitstar-extended-admin`.
+The logs: `journalctl -u hitstar-extended`.
 
 ### Protecting the admin page
 
@@ -745,7 +719,7 @@ sudo fail2ban-client status hitstar-extended-admin
 ```
 
 - **Check it**: type a wrong password on the admin page. `journalctl -u
-  hitstar-extended-admin` shows `login failed from` with your address (not `127.0.0.1`:
+  hitstar-extended` shows `login failed from` with your address (not `127.0.0.1`:
   that would mean the proxy doesn't pass it on), and the status above counts it.
 - **Unban an address**: `sudo fail2ban-client set hitstar-extended-admin unbanip
   ADDRESS`. Banned addresses show in the status.
@@ -767,11 +741,11 @@ sudo fail2ban-client status hitstar-extended-admin
 and answers only this computer and private networks (your home network, a VPN): it
 refuses addresses on the internet, even behind nginx. To use it from elsewhere without
 a password, reach the server first, for example through an SSH tunnel:
-`ssh -L 8001:127.0.0.1:8001 SERVER`, then open `http://127.0.0.1:8001/admin/`.
+`ssh -L 8000:127.0.0.1:8000 SERVER`, then open `http://127.0.0.1:8000/admin/`.
 
 ## Updating from version 1
 
-Version 2 keeps every printed card working, but its database is laid out differently.
+Since version 2, the database is laid out differently; printed cards keep working.
 `migrate` brings a database of version 1 up to date, once:
 
 1. **Back it up**: copy `cards.db` (with MariaDB, `mariadb-dump` the database). `migrate`
@@ -789,7 +763,8 @@ Version 2 keeps every printed card working, but its database is laid out differe
    `pictures_folder` aren't needed after this. To keep the files somewhere else (in a
    folder Nextcloud shares, for example), move them now, then run `songs relink` and
    `photos relink`: the cards follow.
-7. Set the admin page's password, and start the player and the admin page.
+7. Set the admin page's password, and start the program: `serve` runs the player and
+   the admin page.
 
 What it does:
 

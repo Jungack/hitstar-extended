@@ -228,6 +228,7 @@ def test_command_line_entry_points():
                     [str(PROJECT / ".venv/bin/hitstar-extended"), "songs", "add", "--help"]):
         out = subprocess.run(command, capture_output=True, text=True, check=True).stdout
         assert "add song files, or every song in folders" in out
-    out = subprocess.run([str(PROJECT / ".venv/bin/hitstar-extended-server"), "--help"],
-                         capture_output=True, text=True, check=True).stdout
-    assert "the player website" in out
+    for command in ([str(PROJECT / ".venv/bin/hitstar-extended-server"), "--help"],
+                    [str(PROJECT / ".venv/bin/hitstar-extended"), "serve", "--help"]):
+        out = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+        assert "the player website" in out and "--no-admin" in out

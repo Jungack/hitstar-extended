@@ -15,17 +15,18 @@ Only the latest release gets fixes.
 
 ## What matters most
 
-Two parts can face the internet.
+Two parts face the internet, both served by one program (`hitstar-extended serve`).
 
-The player website (`hitstar-extended serve`): the card page, its audio and Reveal.
-Examples of serious problems there:
+The player website: the card page, its audio and Reveal. Examples of serious problems
+there:
 
 - reading songs, photos or other files that don't belong to a card;
 - finding or guessing card codes;
-- running code in the player's page.
+- running code in the player's page;
+- changing anything through the player's addresses: they only read, though the program
+  may write for the admin page.
 
-The admin page (`hitstar-extended admin`), behind a password. Examples of serious
-problems there:
+The admin page under `/admin/`, behind a password. Examples of serious problems there:
 
 - getting in without the password, or guessing it faster than the login allows;
 - making a logged-in browser change something from another site's page;

@@ -4,7 +4,9 @@ import configparser
 import io
 import json
 import logging
+import os
 import re
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -16,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from hitstar_extended import admin, auth, db, decks, tags
+from hitstar_extended import admin, auth, db, decks, jobs, server, tags
 from tests import helpers
 from tests.conftest import PROJECT, make_config
 
@@ -173,8 +175,7 @@ def test_pages_have_safe_headers(site):
     script = site.client.get("/admin/static/app.js")
     assert script.status_code == 200 and "javascript" in script.headers["content-type"]
     assert site.client.get(f"{API}/decks").headers["cache-control"] == "no-store"
-    assert site.client.get("/", follow_redirects=False).headers["location"] == "/admin/"
-    assert site.client.get("/c/anything").status_code == 404  # the player is elsewhere
+    assert site.client.get("/admin", follow_redirects=False).headers["location"] == "/admin/"
 
 
 def test_logged_addresses_are_the_browsers_behind_the_proxy(tmp_path, library, caplog):
@@ -182,7 +183,7 @@ def test_logged_addresses_are_the_browsers_behind_the_proxy(tmp_path, library, c
     there itself must not be the one fail2ban bans."""
     config = make_config(tmp_path, library)
     auth.write_password(config.admin_password_file, PASSWORD)
-    with helpers.serving(admin.create_app(config), **admin.UVICORN_OPTIONS) as url, \
+    with helpers.serving(server.create_site(config), **server.UVICORN_OPTIONS) as url, \
             caplog.at_level(logging.WARNING, "hitstar_extended.admin"):
         for forwarded in ("203.0.113.7", "198.51.100.1, 203.0.113.7"):
             request = urllib.request.Request(
@@ -201,7 +202,7 @@ def test_the_fail2ban_filter_matches_the_logged_lines():
     parser.read(FILTER)
     failregex = parser["Definition"]["failregex"].strip()
     assert parser["Definition"]["journalmatch"].strip() == \
-        "_SYSTEMD_UNIT=hitstar-extended-admin.service"
+        "_SYSTEMD_UNIT=hitstar-extended.service"
     pattern = re.compile(failregex.replace("<ADDR>", r"(?P<addr>[0-9A-Fa-f:.]+)"))
     record = logging.LogRecord("hitstar_extended.admin", logging.WARNING, "", 0,
                                "login failed from %s", ("203.0.113.7",), None)
@@ -211,6 +212,22 @@ def test_the_fail2ban_filter_matches_the_logged_lines():
         assert pattern.search(line).group("addr") == address
     assert not pattern.search("server hitstar-extended[812]: INFO hitstar_extended.admin: "
                               "login failed from 203.0.113.7 (a song title)")
+    # the player's requests share the log: a path can't pass for a failed login
+    assert not pattern.search('server hitstar-extended[812]: INFO:     127.0.0.1:50000 - '
+                              '"GET /c/login%20failed%20from%20203.0.113.7 HTTP/1.1" 404')
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="each thread's own priority is Linux's")
+def test_long_tasks_run_at_a_lower_priority_than_the_rest():
+    def priority(job=None):
+        return os.getpriority(os.PRIO_PROCESS, threading.get_native_id())
+
+    before = priority()
+    runner = jobs.Runner()
+    job = runner.submit("test", priority)
+    runner.wait()
+    assert job.result == max(before, jobs.NICE)
+    assert priority() == before  # the thread that asked keeps its priority
 
 
 # --- the library folders --------------------------------------------------------------

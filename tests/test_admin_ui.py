@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hitstar_extended import admin, auth, tags
+from hitstar_extended import auth, server, tags
 from tests.conftest import PROJECT, make_config
 from tests.helpers import TEST_DATA, serving, writable_copy
 
@@ -30,7 +30,7 @@ def site(tmp_path_factory):
     library = writable_copy(TEST_DATA, tmp / "library")
     config = make_config(tmp, library, output_format="pdf")
     auth.write_password(config.admin_password_file, PASSWORD)
-    with serving(admin.create_app(config), **admin.UVICORN_OPTIONS) as url:
+    with serving(server.create_site(config), **server.UVICORN_OPTIONS) as url:
         yield SimpleNamespace(url=url, config=config, library=library)
 
 

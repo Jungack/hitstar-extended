@@ -14,7 +14,6 @@ import sys
 from pathlib import Path
 
 from . import (
-    admin,
     auth,
     db,
     decks,
@@ -516,11 +515,7 @@ def cmd_print(config, args):
 # --- programs ----------------------------------------------------------------------------
 
 def cmd_serve(config, args):
-    server.serve(config, args.host, args.port)
-
-
-def cmd_admin(config, args):
-    admin.serve(config, args.host, args.port)
+    server.serve(config, args.host, args.port, admin_page=not args.no_admin)
 
 
 def cmd_password(config, args):
@@ -659,12 +654,12 @@ def _parser() -> argparse.ArgumentParser:
     what.add_argument("--cards", metavar="N,N", help="only these cards (numbers)")
     what.add_argument("--test-sheet", action="store_true", help="only the first sheet")
 
-    sub = command(commands, "serve", cmd_serve, "run the player website", deck=False)
+    sub = command(commands, "serve", cmd_serve, "run the player website, with the admin "
+                                                "page under /admin", deck=False)
     sub.add_argument("--host", default="0.0.0.0", help="address to listen on (0.0.0.0)")
     sub.add_argument("--port", type=int, default=8000, help="port (8000)")
-    sub = command(commands, "admin", cmd_admin, "run the admin page", deck=False)
-    sub.add_argument("--host", default="127.0.0.1", help="address to listen on (127.0.0.1)")
-    sub.add_argument("--port", type=int, default=8001, help="port (8001)")
+    sub.add_argument("--no-admin", action="store_true",
+                     help="only the player: no admin page under /admin")
     command(commands, "password", cmd_password, "set the admin page's password (logs "
                                                 "everyone out)", deck=False)
     command(commands, "migrate", cmd_migrate, "bring a database of hitstar-extended 1 up "

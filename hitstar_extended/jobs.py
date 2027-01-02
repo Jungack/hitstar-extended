@@ -1,11 +1,16 @@
-"""Long tasks of the admin page: adding folders of songs or photos, finding moved songs,
+"""Long tasks of the admin page: adding folders of songs or photos, finding moved files,
 printing. They run one after the other in a thread of their own, and the page asks how
 far they are. The command line does the same work directly, without this.
+
+That thread runs at a lower priority (nice 10), so that a long print leaves the
+processor to the rest of the server, the player included.
 """
 
 import itertools
 import logging
+import os
 import queue
+import sys
 import threading
 import time
 
@@ -13,6 +18,7 @@ from .errors import UserError
 
 log = logging.getLogger("hitstar_extended.jobs")
 KEEP = 50  # finished tasks the page can still see
+NICE = 10  # the tasks' priority, as 'nice' counts: higher is lower
 
 
 class Cancelled(Exception):
@@ -92,6 +98,7 @@ class Runner:
             time.sleep(0.02)
 
     def _work(self) -> None:
+        lower_priority()
         while True:
             job = self._queue.get()
             if job.cancelled():
@@ -119,3 +126,17 @@ class Runner:
             finished = [job for job in self.all() if job.state not in ("queued", "running")]
             for job in finished[KEEP:]:
                 del self._jobs[job.id]
+
+
+def lower_priority() -> None:
+    """Lower the calling thread's priority to NICE, unless it is lower already. Only on
+    Linux, where each thread has its own priority: the other threads keep theirs."""
+    if sys.platform != "linux":
+        return
+    thread = threading.get_native_id()
+    try:
+        now = os.getpriority(os.PRIO_PROCESS, thread)
+        if now < NICE:
+            os.setpriority(os.PRIO_PROCESS, thread, NICE)
+    except OSError as exc:  # not allowed here: the tasks run as they are
+        log.info("tasks keep their priority: %s", exc)

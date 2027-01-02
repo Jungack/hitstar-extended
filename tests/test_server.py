@@ -2,6 +2,7 @@
 
 import base64
 import io
+import logging
 import shutil
 from pathlib import Path
 
@@ -12,7 +13,13 @@ from PIL import Image
 
 from hitstar_extended import audio, db, decks, songs
 from hitstar_extended.files import Library
-from hitstar_extended.server import create_app
+from hitstar_extended.server import (
+    PlayerRequestsOnly,
+    Site,
+    create_app,
+    create_site,
+    serve,
+)
 from tests import helpers
 
 
@@ -171,3 +178,75 @@ def test_a_file_with_other_audio_is_not_played(config, deck, cards):
     response = TestClient(create_app(config)).get(f"/c/{card['token']}/audio")
     assert response.status_code == 404
     assert not list((config.cache_dir / "audio").glob("*"))
+
+
+# --- one program: the player and the admin page ------------------------------------------
+
+def test_one_program_serves_the_player_and_the_admin_page(config, cards):
+    site = TestClient(create_site(config))
+    token = cards[0]["token"]
+    page = site.get(f"/c/{token}")
+    assert page.status_code == 200 and "<title>Music card</title>" in page.text
+    assert site.get(f"/c/{token}/audio").status_code == 200
+    assert site.post(f"/c/{token}/reveal").json()["title"] == cards[0]["title"]
+    admin_page = site.get("/admin/")
+    assert admin_page.status_code == 200
+    assert "<title>hitstar-extended admin</title>" in admin_page.text
+    assert site.get("/admin", follow_redirects=False).headers["location"] == "/admin/"
+    assert site.get("/admin/api/session").json()["logged_in"] is False
+    assert site.get("/admin/api/decks").status_code == 401  # the password guards it
+    for path in ("/", "/administrator", "/admin-old", "/c"):  # neither page's
+        assert site.get(path, follow_redirects=False).status_code == 404, path
+    # each part keeps its own rules: the player's page may run its inline script only
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert "script-src 'self'" in admin_page.headers["content-security-policy"]
+    assert "x-frame-options" not in page.headers
+
+
+def test_without_the_admin_page_only_the_player_answers(config, cards):
+    site = TestClient(create_site(config, admin_page=False))
+    assert site.get(f"/c/{cards[0]['token']}").status_code == 200
+    for path in ("/admin", "/admin/", "/admin/api/session", "/admin/static/app.js"):
+        assert site.get(path, follow_redirects=False).status_code == 404, path
+
+
+def test_the_admin_pages_limits_dont_reach_the_player(config, cards):
+    """Without a login (admin_login: false) the admin page refuses the internet, and its
+    changes need a header: the player's cards still play for every phone."""
+    config.admin_login = False
+    phone = TestClient(create_site(config), client=("8.8.8.8", 50000))
+    token = cards[0]["token"]
+    assert phone.get(f"/c/{token}").status_code == 200
+    assert phone.post(f"/c/{token}/reveal").status_code == 200
+    assert phone.get("/admin/").status_code == 403
+    assert phone.get("/admin/api/decks").status_code == 403
+
+
+def test_the_access_log_keeps_the_players_requests_only():
+    def logged(path: str) -> bool:
+        record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0,
+                                   '%s - "%s %s HTTP/%s" %d',
+                                   ("203.0.113.7:50000", "GET", path, "1.1", 200), None)
+        return PlayerRequestsOnly().filter(record)
+
+    assert logged("/c/abcdefghijklmnop") and logged("/c/abcdefghijklmnop/audio")
+    assert logged("/administrator") and logged("/")
+    assert not logged("/admin/api/photos/thumb?path=x")
+    assert not logged("/admin") and not logged("/admin?lang=fr")
+
+
+def test_serve_runs_both_behind_a_proxy(config, monkeypatch):
+    import uvicorn
+
+    started = []
+    monkeypatch.setattr(uvicorn.Server, "run",
+                        lambda self, sockets=None: started.append(self.config))
+    serve(config, "127.0.0.1", 8123)
+    serve(config, "127.0.0.1", 8123, admin_page=False)
+    with_admin, player_only = started
+    assert isinstance(with_admin.app, Site) and with_admin.app.admin is not None
+    assert player_only.app.admin is None
+    assert (with_admin.host, with_admin.port) == ("127.0.0.1", 8123)
+    assert with_admin.proxy_headers and with_admin.forwarded_allow_ips == "127.0.0.1,::1"
+    assert any(isinstance(item, PlayerRequestsOnly)
+               for item in logging.getLogger("uvicorn.access").filters)

@@ -3,6 +3,32 @@
 All notable changes are listed here. Version numbers follow
 [Semantic Versioning](https://semver.org).
 
+## 3.0.0 (2027-01-02)
+
+One program for the player and the admin page, so a server needs one service.
+
+- **`serve` serves the admin page too**, under `/admin/` on the player's port.
+  `hitstar-extended-server` does the same. `serve --no-admin` runs only the player, as in
+  version 1.
+- **The `admin` command is gone** (the reason for the new major version).
+- The admin page's long tasks (printing, adding folders, finding moved files) run at a
+  lower priority (nice 10), in their own thread: the player keeps its priority.
+- The access log holds the player's requests, as before, and not the admin page's.
+- The fail2ban filter reads the log of the unit `hitstar-extended.service`.
+
+**Updating a server that runs 2.x with two services** (`hitstar-extended` and
+`hitstar-extended-admin`):
+
+1. Give the player's unit what the admin page's unit had: its write access
+   (`ReadWritePaths` or `BindPaths`) and `MemoryMax=1536M`.
+2. `sudo systemctl disable --now hitstar-extended-admin`, then delete its unit file and
+   run `sudo systemctl daemon-reload`.
+3. In nginx, delete the `location /admin` block. The `location /` block must pass on
+   `X-Forwarded-For` and `X-Forwarded-Proto`, as in the README.
+4. Copy `deploy/fail2ban/filter.d/hitstar-extended-admin.conf` to
+   `/etc/fail2ban/filter.d/` again, and restart fail2ban.
+5. Update the code and restart `hitstar-extended`.
+
 ## 2.1.1 (2026-12-31)
 
 - **Copies of a photo stay apart when files move.** `photos relink` and **Find moved

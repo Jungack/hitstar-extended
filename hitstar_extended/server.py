@@ -1,13 +1,16 @@
-"""The player website: the page behind each card's QR code.
+"""The website: the player behind each card's QR code, and the admin page.
 
-Public routes, all under the card's secret token:
+The player's routes, all under the card's secret token:
     GET  /c/{token}         the player page (shows nothing about the song)
     GET  /c/{token}/audio   the song without tags, Ogg as M4A (HEAD and Range work)
     POST /c/{token}/reveal  year, artist, title and the photo as a data URL
-Everything else answers 404. A card plays when a committed version of its deck has it,
-so the printed cards of every version keep working; Reveal shows the card as the newest
-of those versions has it. The admin page is another program (admin.py): this one only
-reads the database and the files.
+A card plays when a committed version of its deck has it, so the printed cards of every
+version keep working; Reveal shows the card as the newest of those versions has it.
+These routes only read the database and the files.
+
+/admin and everything under it is the admin page (admin.py), behind its password, unless
+it is turned off (--no-admin). Everything else answers 404. One program serves both, on
+one port.
 """
 
 import argparse
@@ -19,7 +22,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import audio, db, photos
+from . import audio, auth, db, photos
 from .config import load_config
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
@@ -109,21 +112,77 @@ def create_app(config) -> FastAPI:
     return app
 
 
-def serve(config, host: str, port: int) -> None:
+class Site:
+    """The player, with the admin page under /admin: requests to /admin and below go to
+    the admin page, all others (and the server's start and stop) to the player."""
+
+    def __init__(self, player: FastAPI, admin_page: FastAPI | None = None):
+        self.player, self.admin = player, admin_page
+
+    async def __call__(self, scope, receive, send):
+        if self.admin is not None and scope["type"] == "http" and is_admin(scope["path"]):
+            await self.admin(scope, receive, send)
+        else:
+            await self.player(scope, receive, send)
+
+
+def is_admin(path: str) -> bool:
+    return path == "/admin" or path.startswith("/admin/")
+
+
+def create_site(config, admin_page: bool = True) -> Site:
+    """The player and, unless admin_page is false, the admin page."""
+    if not admin_page:
+        return Site(create_app(config))
+    from . import admin  # only when it is served: it needs more memory than the player
+
+    return Site(create_app(config), admin.create_app(config))
+
+
+# Behind a proxy on this computer (nginx), the browser's address is the last one the proxy
+# adds to X-Forwarded-For: the admin page logs failed logins with it, for fail2ban.
+# Addresses a browser puts there itself come before it and don't count.
+UVICORN_OPTIONS = {"proxy_headers": True, "forwarded_allow_ips": "127.0.0.1,::1"}
+
+
+class PlayerRequestsOnly(logging.Filter):
+    """Keeps the admin page's requests out of the access log: a page of thumbnails alone
+    asks for hundreds of them. The player's requests stay, as they always were."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args if isinstance(record.args, tuple) else ()
+        path = args[2] if len(args) > 2 and isinstance(args[2], str) else ""
+        return not is_admin(path.split("?", 1)[0])
+
+
+def serve(config, host: str, port: int, admin_page: bool = True) -> None:
     import uvicorn
 
-    uvicorn.run(create_app(config), host=host, port=port)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if admin_page and not config.admin_login:
+        log.warning("admin_login is false: the admin page asks for no password, so it "
+                    "answers only this computer and private networks")
+    elif admin_page and auth.read_password(config.admin_password_file) is None:
+        log.warning("the admin page has no password yet: set one with "
+                    "'hitstar-extended password'")
+    settings = uvicorn.Config(create_site(config, admin_page), host=host, port=port,
+                              **UVICORN_OPTIONS)
+    logging.getLogger("uvicorn.access").addFilter(PlayerRequestsOnly())
+    uvicorn.Server(settings).run()
 
 
 def main() -> None:
-    """hitstar-extended-server: the player, as in version 1 ('hitstar-extended serve')."""
+    """hitstar-extended-server: the same as 'hitstar-extended serve'."""
     parser = argparse.ArgumentParser(prog="hitstar-extended-server",
-                                     description="hitstar-extended: the player website")
+                                     description="hitstar-extended: the player website and "
+                                                 "the admin page")
     parser.add_argument("--config", default="config.yaml", help="config file (config.yaml)")
     parser.add_argument("--host", default="0.0.0.0", help="address to listen on (0.0.0.0)")
     parser.add_argument("--port", type=int, default=8000, help="port (8000)")
+    parser.add_argument("--no-admin", action="store_true",
+                        help="only the player: no admin page under /admin")
     args = parser.parse_args()
-    serve(load_config(args.config), args.host, args.port)
+    serve(load_config(args.config), args.host, args.port, admin_page=not args.no_admin)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """The admin page: decks, their versions, songs, photos, tags and prints, in a browser.
 
-'hitstar-extended admin' runs it apart from the player ('serve'): the player only reads,
-while this page writes song tags and prints. Everything is under /admin:
+The player's program serves it too ('hitstar-extended serve', see server.py): the player
+only reads, while this page writes song tags and prints. Everything is under /admin:
 
     /admin/            the page (admin_ui/), in English or French
     /admin/api/...     what the page asks and changes (JSON)
@@ -704,10 +704,6 @@ def create_app(config) -> FastAPI:
 
     # --- the page -----------------------------------------------------------------------
 
-    @app.get("/", include_in_schema=False)
-    def root():
-        return RedirectResponse("/admin/")
-
     @app.get("/admin", include_in_schema=False)
     def admin_root():
         return RedirectResponse("/admin/")
@@ -729,23 +725,3 @@ def nearby(request: Request) -> bool:
     if address.version == 6 and address.ipv4_mapped:
         address = address.ipv4_mapped
     return address.is_private or address.is_loopback
-
-
-# Behind a proxy on this computer (nginx), the browser's address is the last one the proxy
-# adds to X-Forwarded-For: failed logins are logged with it, for fail2ban. Addresses a
-# browser puts there itself come before it and don't count.
-UVICORN_OPTIONS = {"proxy_headers": True, "forwarded_allow_ips": "127.0.0.1,::1",
-                   "access_log": False}
-
-
-def serve(config, host: str, port: int) -> None:
-    import uvicorn
-
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    if config.admin_login and auth.read_password(config.admin_password_file) is None:
-        log.warning("no password is set: set one with 'hitstar-extended password'")
-    if not config.admin_login:
-        log.warning("admin_login is false: no password, so only this computer and private "
-                    "networks can open the page")
-    uvicorn.run(create_app(config), host=host, port=port, **UVICORN_OPTIONS)
-
